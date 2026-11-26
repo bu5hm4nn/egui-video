@@ -112,7 +112,7 @@ pub struct VideoStreamer {
     input_context: Input,
     video_elapsed_ms: Cache<i64>,
     _audio_elapsed_ms: Cache<i64>,
-    scaler: software::scaling::Context,
+    output_size: (u32, u32),
 }
 
 /// Streams audio.
@@ -668,15 +668,6 @@ impl Player {
         } else {
             video_decoder.height()
         };
-        let frame_scaler = software::scaling::Context::get(
-            video_decoder.format(),
-            video_decoder.width(),
-            video_decoder.height(),
-            Pixel::RGB24,
-            width,
-            height,
-            software::scaling::flag::Flags::BILINEAR,
-        )?;
 
         let duration_ms = timestamp_to_millisec(input_context.duration(), AV_TIME_BASE_RATIONAL); // in sec
         let stream_decoder = VideoStreamer {
@@ -686,7 +677,7 @@ impl Player {
             video_elapsed_ms: video_elapsed_ms.clone(),
             input_context,
             player_state: player_state.clone(),
-            scaler: frame_scaler,
+            output_size: (width, height),
         };
         let texture_options = TextureOptions::LINEAR;
         let texture_handle = ctx.load_texture("vidstream", ColorImage::example(), texture_options);
@@ -904,7 +895,17 @@ impl Streamer for VideoStreamer {
     }
     fn process_frame(&mut self, frame: Self::Frame) -> Result<Self::ProcessedFrame> {
         let mut rgb_frame = Video::empty();
-        self.scaler.run(&frame, &mut rgb_frame)?;
+        // The scaling context is not Send; create and use it on the frame-processing thread.
+        software::scaling::Context::get(
+            frame.format(),
+            frame.width(),
+            frame.height(),
+            Pixel::RGB24,
+            self.output_size.0,
+            self.output_size.1,
+            software::scaling::flag::Flags::BILINEAR,
+        )?
+        .run(&frame, &mut rgb_frame)?;
 
         let image = video_frame_to_image(rgb_frame);
         Ok(image)

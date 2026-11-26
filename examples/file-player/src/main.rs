@@ -2,12 +2,37 @@ extern crate ffmpeg_next as ffmpeg;
 use eframe::NativeOptions;
 use egui::{CentralPanel, Grid, Sense, Slider, TextEdit, Window};
 use egui_video::{AudioDevice, Player};
-fn main() {
-    let _ = eframe::run_native(
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let media_path = args.next();
+    if media_path.as_deref().is_some_and(|arg| arg == "--help" || arg == "-h") {
+        println!("Usage: file-player [VIDEO_PATH]");
+        return Ok(());
+    }
+    if args.next().is_some() {
+        return Err("Usage: file-player [VIDEO_PATH]".into());
+    }
+    let media_path = media_path
+        .map(|path| path.into_string().map_err(|_| "Video path must be valid UTF-8"))
+        .transpose()?;
+    ffmpeg::init()?;
+    eframe::run_native(
         "app",
         NativeOptions::default(),
-        Box::new(|_| Ok(Box::new(App::default()))),
-    );
+        Box::new(move |cc| {
+            let mut app = App::default();
+            if let Some(path) = media_path {
+                let mut player = Player::new(&cc.egui_ctx, &path)
+                    .and_then(|p| p.with_audio(&mut app.audio_device))
+                    .map_err(|err| std::io::Error::other(format!("Failed to load {path}: {err}")))?;
+                player.start();
+                app.player = Some(player);
+                app.media_path = path;
+            }
+            Ok(Box::new(app))
+        }),
+    )?;
+    Ok(())
 }
 struct App {
     audio_device: AudioDevice,
