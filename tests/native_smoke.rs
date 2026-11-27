@@ -214,7 +214,52 @@ mod smoke {
         Some(path)
     }
 
+    // Opt-in throughput check: measures distinct texture deliveries against media time,
+    // not compositor presentation. The input is the local 60 fps stress clip.
+    fn throughput(path: &Path) {
+        let ctx = Context::default();
+        let mut player = NativePlayer::new(path).unwrap();
+        player.set_muted(true);
+        player.play();
+        until(&ctx, &mut player, State::Playing);
+        let start = Instant::now();
+        let position = player.position().unwrap();
+        let mut updates = 0;
+        let mut costs = Vec::new();
+        while player.position().unwrap() - position < 3.0 {
+            runloop_for(0.001);
+            let before = Instant::now();
+            let out = pass(&ctx, &mut player, true);
+            if out
+                .textures_delta
+                .set
+                .iter()
+                .any(|(_, d)| d.image.width() > 128)
+            {
+                updates += 1;
+                costs.push(before.elapsed());
+            }
+            assert_ne!(player.state(), State::Failed, "{:?}", player.take_error());
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
+        costs.sort_unstable();
+        let fps = updates as f64 / (player.position().unwrap() - position);
+        eprintln!(
+            "native texture delivery: {fps:.1} fps, median {:?}, p95 {:?}",
+            costs.get(costs.len() / 2),
+            costs.get(costs.len() * 95 / 100)
+        );
+        assert!(
+            fps >= 55.0,
+            "expected at least 55 texture deliveries/s, got {fps:.1}"
+        );
+    }
+
     pub(super) fn run() {
+        if let Some(path) = env::var_os("EGUI_VIDEO_NATIVE_THROUGHPUT_MP4") {
+            throughput(Path::new(&path));
+            return;
+        }
         let ctx = Context::default();
         assert!(NativePlayer::new("https://example.invalid/clip.mp4").is_err());
         assert!(NativePlayer::new(".").is_err());

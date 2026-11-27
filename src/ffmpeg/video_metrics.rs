@@ -108,14 +108,14 @@ impl Benchmark {
     }
 
     #[cfg(feature = "gpu-glow")]
-    pub(crate) fn overwritten(&mut self, stamp: crate::legacy::FrameStamp) {
+    pub(crate) fn overwritten(&mut self, stamp: crate::ffmpeg::FrameStamp) {
         if self.includes(stamp.media_ms) {
             self.delivery.overwritten += 1;
         }
     }
 
     #[cfg(feature = "gpu-glow")]
-    pub(crate) fn uploaded(&mut self, stamp: crate::legacy::FrameStamp, elapsed: Duration) {
+    pub(crate) fn uploaded(&mut self, stamp: crate::ffmpeg::FrameStamp, elapsed: Duration) {
         if self.includes(stamp.media_ms) {
             self.delivery.upload.push(elapsed);
             self.delivery
@@ -125,7 +125,7 @@ impl Benchmark {
     }
 
     #[cfg(feature = "gpu-glow")]
-    pub(crate) fn drawn(&mut self, stamp: crate::legacy::FrameStamp) {
+    pub(crate) fn drawn(&mut self, stamp: crate::ffmpeg::FrameStamp) {
         if self.includes(stamp.media_ms) && self.delivery.last_drawn != Some(stamp.sequence) {
             self.delivery.drawn += 1;
             self.delivery.last_drawn = Some(stamp.sequence);

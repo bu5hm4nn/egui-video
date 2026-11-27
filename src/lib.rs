@@ -2,9 +2,9 @@
 //! Video playback for [`egui`]. Select `native-macos` or `video-ffmpeg` explicitly.
 
 #[cfg(feature = "video-ffmpeg")]
-mod legacy;
+mod ffmpeg;
 #[cfg(feature = "video-ffmpeg")]
-pub use legacy::*;
+pub use ffmpeg::*;
 
 /// Whether this build includes the native AVFoundation backend (Apple Silicon macOS only).
 ///

@@ -1,4 +1,4 @@
-//! FFmpeg packet, seek, and frame processing for the legacy streams.
+//! FFmpeg packet handling, seeking, and frame processing.
 
 use super::audio::packed;
 use super::*;

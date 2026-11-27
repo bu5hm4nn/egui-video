@@ -1,9 +1,9 @@
-use crate::legacy::{
+use crate::ffmpeg::{
     glow_video::{GlowVideoEvent, GlowVideoSlot},
     video_frame::YuvFrame,
 };
 #[cfg(feature = "diagnostics")]
-use crate::legacy::{playback_trace::PlaybackTrace, BenchState};
+use crate::ffmpeg::{playback_trace::PlaybackTrace, BenchState};
 use egui::{Painter, Rect};
 use ffmpeg_next::frame::Video;
 use parking_lot::Mutex;
@@ -145,7 +145,7 @@ impl Handoff {
 }
 
 impl GlowPresentation {
-    pub(crate) fn new(renderer: &crate::legacy::GlowVideoRenderer) -> Self {
+    pub(crate) fn new(renderer: &crate::ffmpeg::GlowVideoRenderer) -> Self {
         Self {
             slot: renderer.slot(),
             handoff: Arc::new(Mutex::new(Handoff {

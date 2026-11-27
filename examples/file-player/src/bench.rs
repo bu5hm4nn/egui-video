@@ -1,4 +1,7 @@
-use crate::{cli::Renderer, draw_video, effective_renderer};
+use crate::{
+    cli::Renderer,
+    ffmpeg::{draw_video, effective_renderer},
+};
 use eframe::{
     egui,
     glow::{self, HasContext as _},

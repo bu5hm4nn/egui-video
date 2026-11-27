@@ -1,4 +1,4 @@
-use crate::{controls, draw_video, effective_renderer};
+use crate::ffmpeg::{controls, draw_video, effective_renderer};
 use eframe::egui;
 use egui::{vec2, ScrollArea, Ui, Vec2};
 use egui_video::{Player, PlayerState};

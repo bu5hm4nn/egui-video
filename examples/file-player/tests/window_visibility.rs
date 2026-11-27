@@ -45,26 +45,29 @@ fn test_hidden_notification() {
         let repaint = repaint.clone();
         move |_| repaint.store(true, std::sync::atomic::Ordering::Relaxed)
     });
-    let player = Rc::new(RefCell::new(NativePlayer::new(clip).unwrap()));
-    player.borrow_mut().set_muted(true);
+    let player = Rc::new(RefCell::new(None));
     let visibility = WindowVisibility::observe(window.clone(), player.clone(), ctx, mtm);
     assert!(!window.isVisible());
-    player.borrow_mut().play();
-    assert_eq!(player.borrow().state(), State::Loading);
+    assert!(!visibility.can_paint()); // Empty startup does not require a player.
+    let mut video = NativePlayer::new(clip).unwrap();
+    video.set_muted(true);
+    video.play();
+    assert_eq!(video.state(), State::Loading);
+    *player.borrow_mut() = Some(video);
     // SAFETY: post a matching NSWindow notification on the main thread.
     unsafe {
         NSNotificationCenter::defaultCenter()
             .postNotificationName_object(NSWindowDidMiniaturizeNotification, Some(&window))
     };
     assert_eq!(
-        player.borrow().state(),
+        player.borrow().as_ref().unwrap().state(),
         State::Stopped,
         "no egui pass was run"
     );
     assert!(repaint.load(std::sync::atomic::Ordering::Relaxed));
-    player.borrow_mut().play();
-    assert!(!visibility.can_paint(&mut player.borrow_mut()));
-    assert_eq!(player.borrow().state(), State::Stopped);
+    player.borrow_mut().as_mut().unwrap().play();
+    assert!(!visibility.can_paint());
+    assert_eq!(player.borrow().as_ref().unwrap().state(), State::Stopped);
     drop(visibility);
     println!("AppKit hidden window: notification stops without a UI pass, requests repaint, and early guard stops before painting: OK");
 }

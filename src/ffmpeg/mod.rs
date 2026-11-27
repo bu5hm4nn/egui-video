@@ -299,6 +299,30 @@ impl Player {
             stream.seek_resume = Some((target, resume));
         }
     }
+    /// The elapsed video position in seconds.
+    pub fn position(&mut self) -> f64 {
+        self.video_elapsed_ms.get_true() as f64 / 1000.0
+    }
+
+    /// Seek an active player to a position in seconds, preserving play or pause.
+    pub fn seek(&mut self, seconds: f64) -> bool {
+        let resume = self.player_state.get_updated();
+        if !seconds.is_finite()
+            || self.duration_ms <= 0
+            || !matches!(resume, PlayerState::Playing | PlayerState::Paused)
+        {
+            return false;
+        }
+        let target_ms = (seconds * 1000.0).clamp(0.0, self.duration_ms as f64);
+        self.preseek_player_state = Some(resume);
+        self.set_state(PlayerState::Seeking(
+            (target_ms / self.duration_ms as f64) as f32,
+        ));
+        self.last_seek_ms = Some(target_ms as i64);
+        self.finish_seek();
+        true
+    }
+
     /// Pause the stream.
     pub fn pause(&mut self) {
         self.set_state(PlayerState::Paused)

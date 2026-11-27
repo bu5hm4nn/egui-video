@@ -1,4 +1,4 @@
-//! Legacy player controls and egui painting.
+//! FFmpeg player controls and egui painting.
 
 #[cfg(feature = "gpu-glow")]
 use super::nominal_frame_period;
@@ -347,7 +347,7 @@ impl Player {
 #[cfg(all(test, feature = "from_bytes"))]
 mod control_tests {
     use super::*;
-    use crate::legacy::ffmpeg;
+    use ffmpeg_next as ffmpeg;
     use egui::{pos2, Event, Modifiers, PointerButton, Pos2, RawInput};
 
     fn player(ctx: &egui::Context) -> Player {

@@ -1,7 +1,7 @@
 //! GL textures, shader pipeline, and scoped restoration of host GL state.
 
 use super::UploadedFrame;
-use crate::legacy::video_frame::YuvFrame;
+use crate::ffmpeg::video_frame::YuvFrame;
 use anyhow::{anyhow, bail, ensure, Result};
 use egui_glow::glow::{self, HasContext as _};
 

@@ -1,4 +1,4 @@
-//! SDL2 device and mixer used only by the legacy backend.
+//! SDL2 device and mixer used only by the FFmpeg backend.
 
 use super::{ffmpeg, Cache};
 use parking_lot::Mutex;

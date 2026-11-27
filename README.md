@@ -8,9 +8,9 @@ Plays local videos in egui, with two explicit, default-off backends:
 
 This project was forked from https://github.com/n00kii/egui-video which appeared abandoned.
 
-For the legacy backend, video decoding runs on the CPU. Its default renderer converts decoded frames into `egui::ColorImage`. The optional `gpu-glow` feature uploads YUV planes directly and converts them in a shader on an existing egui Glow context.
+For the FFmpeg backend, video decoding runs on the CPU. Its default renderer converts decoded frames into `egui::ColorImage`. The optional `gpu-glow` feature uploads YUV planes directly and converts them in a shader on an existing egui Glow context.
 
-## Legacy usage (`video-ffmpeg`)
+## FFmpeg usage (`video-ffmpeg`)
 ```rust
 /* called once (top level initialization) */
 
@@ -48,8 +48,17 @@ For explicit per-player opt-in instead, use `GlowVideoRenderer::new` with `Playe
 
 ### Example and benchmark
 
+`file-player` defaults to FFmpeg + Glow. To select a different backend or renderer without pulling in the defaults, specify both Cargo features. For example, on Apple Silicon macOS:
+
 ```sh
-cargo build --release -p file-player --no-default-features
+cargo run -p file-player --no-default-features --features native-macos,glow -- /path/to/video.mp4
+cargo run -p file-player --no-default-features --features native-macos,wgpu -- /path/to/video.mp4
+```
+
+`ffmpeg,wgpu` uses FFmpeg with ordinary egui textures. The FFmpeg player's `--renderer cpu|gpu` option selects the video conversion path, not the window renderer; `gpu-glow` and the benchmark require Glow. If both backend features are enabled, Apple Silicon macOS selects AVFoundation; if both renderer features are enabled, Glow is selected. Use `--no-default-features` for a native build that excludes FFmpeg and SDL2 entirely. The separate [screen-capture test player](tests/video03/README.md) uses the same build features.
+
+```sh
+cargo build --release -p file-player --no-default-features --features ffmpeg,glow
 cargo build --release -p file-player --features gpu-glow,feed-fixture
 ./target/release/file-player --help
 ./target/release/file-player --renderer gpu /path/to/video.mp4

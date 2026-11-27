@@ -2,23 +2,45 @@
 name = "file-player"
 version = "0.1.0"
 edition = "2021"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+default-run = "file-player"
 
 [features]
-# Byte loading is opt-in even for the CPU renderer; combine both features to test GPU feed playback.
-gpu-glow = ["egui-video/gpu-glow"]
-feed-fixture = ["egui-video/from_bytes"]
-diagnostics = ["egui-video/diagnostics"]
+default = ["ffmpeg", "glow"]
+ffmpeg = ["egui-video/video-ffmpeg", "dep:ffmpeg-next", "dep:sdl2", "dep:tracing-subscriber"]
+native-macos = ["egui-video/native-macos", "appkit"]
+glow = ["eframe/glow"]
+wgpu = ["eframe/wgpu"]
+gpu-glow = ["ffmpeg", "glow", "egui-video/gpu-glow"]
+feed-fixture = ["ffmpeg", "egui-video/from_bytes"]
+diagnostics = ["ffmpeg", "glow", "egui-video/diagnostics"]
+# Private driver; does not affect the interactive binary.
+screen-e2e = []
+appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:raw-window-handle"]
 
 [dependencies]
-tracing-subscriber = "0.3"
-egui-video = { path = "../../", default-features = false, features = ["video-ffmpeg"] }
-ffmpeg-next = { workspace = true }
+tracing-subscriber = { version = "0.3", optional = true }
+egui-video = { path = "../../", default-features = false }
+ffmpeg-next = { workspace = true, optional = true }
 egui = { workspace = true }
-eframe = { workspace = true, features = ["default", "glow"] }
+eframe = { workspace = true, features = ["default_fonts", "x11", "wayland", "accesskit", "web_screen_reader"] }
 rfd = { workspace = true }
-sdl2 = { workspace = true, features = [ "bundled" ] }
+sdl2 = { workspace = true, optional = true }
 
-[profile.dev]
-opt-level = 3
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+objc2 = { version = "0.6.5", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSNotification", "NSString"] }
+raw-window-handle = { version = "0.6.2", optional = true }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSGraphics"] }
+
+[[bin]]
+name = "file-player-e2e"
+path = "src/e2e_main.rs"
+required-features = ["screen-e2e"]
+
+[[test]]
+name = "window_visibility"
+harness = false
+required-features = ["native-macos"]

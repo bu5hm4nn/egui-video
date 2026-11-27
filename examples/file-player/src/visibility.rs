@@ -17,7 +17,7 @@ use std::{
 
 struct Visibility {
     window: Retained<NSWindow>,
-    player: Rc<RefCell<NativePlayer>>,
+    player: Rc<RefCell<Option<NativePlayer>>>,
     ctx: egui::Context,
     stop_pending: Cell<bool>,
 }
@@ -35,7 +35,9 @@ define_class!(
             if !self.visible() {
                 let visibility = self.ivars();
                 if let Ok(mut player) = visibility.player.try_borrow_mut() {
-                    player.stop();
+                    if let Some(player) = player.as_mut() {
+                        player.stop();
+                    }
                 } else {
                     // A synchronous notification during update must not reborrow the player.
                     visibility.stop_pending.set(true);
@@ -63,7 +65,7 @@ pub(super) struct WindowVisibility(Retained<VideoWindowObserver>);
 impl WindowVisibility {
     pub(super) fn new(
         cc: &eframe::CreationContext<'_>,
-        player: Rc<RefCell<NativePlayer>>,
+        player: Rc<RefCell<Option<NativePlayer>>>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let RawWindowHandle::AppKit(handle) = cc.window_handle()?.as_raw() else {
             return Err("Expected an AppKit window".into());
@@ -79,7 +81,7 @@ impl WindowVisibility {
 
     pub(super) fn observe(
         window: Retained<NSWindow>,
-        player: Rc<RefCell<NativePlayer>>,
+        player: Rc<RefCell<Option<NativePlayer>>>,
         ctx: egui::Context,
         mtm: MainThreadMarker,
     ) -> Self {
@@ -110,10 +112,12 @@ impl WindowVisibility {
         }
     }
 
-    pub(super) fn can_paint(&self, player: &mut NativePlayer) -> bool {
+    pub(super) fn can_paint(&self) -> bool {
         let visible = self.0.visible();
         if self.0.ivars().stop_pending.replace(false) || !visible {
-            player.stop();
+            if let Some(player) = self.0.ivars().player.borrow_mut().as_mut() {
+                player.stop();
+            }
         }
         visible
     }

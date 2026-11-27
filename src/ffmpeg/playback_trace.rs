@@ -128,7 +128,7 @@ impl PlaybackTrace {
     }
 
     #[cfg(feature = "gpu-glow")]
-    pub(crate) fn replaced(&self, stamp: crate::legacy::FrameStamp) {
+    pub(crate) fn replaced(&self, stamp: crate::ffmpeg::FrameStamp) {
         if self.enabled() {
             self.observe(Instant::now(), |run| {
                 if stamp.published_at >= run.started {
@@ -140,7 +140,7 @@ impl PlaybackTrace {
     }
 
     #[cfg(feature = "gpu-glow")]
-    pub(crate) fn uploaded(&self, stamp: crate::legacy::FrameStamp, cpu_time: Duration, allocated: bool) {
+    pub(crate) fn uploaded(&self, stamp: crate::ffmpeg::FrameStamp, cpu_time: Duration, allocated: bool) {
         if !self.enabled() {
             return;
         }
@@ -159,7 +159,7 @@ impl PlaybackTrace {
     }
 
     #[cfg(feature = "gpu-glow")]
-    pub(crate) fn drawn(&self, stamp: crate::legacy::FrameStamp) {
+    pub(crate) fn drawn(&self, stamp: crate::ffmpeg::FrameStamp) {
         if !self.enabled() {
             return;
         }

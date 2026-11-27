@@ -15,8 +15,8 @@ use egui_glow::{
 use parking_lot::Mutex;
 
 #[cfg(all(test, target_os = "macos"))]
-use crate::legacy::video_frame::YuvFrame;
-use crate::legacy::{FrameStamp, QueuedFrame};
+use crate::ffmpeg::video_frame::YuvFrame;
+use crate::ffmpeg::{FrameStamp, QueuedFrame};
 
 mod pipeline;
 use pipeline::{check_gl, DrawBindings, Pipeline, PlaneTextures, TextureBindings};
@@ -90,7 +90,7 @@ impl GlowVideoRenderer {
         });
         if add_cleanup {
             #[cfg(feature = "diagnostics")]
-            crate::legacy::playback_trace::PlaybackTrace::install_ui_probe(ctx);
+            crate::ffmpeg::playback_trace::PlaybackTrace::install_ui_probe(ctx);
             ctx.on_end_pass(
                 "egui-video Glow cleanup",
                 Arc::new(|ctx| {
