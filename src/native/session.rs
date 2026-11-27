@@ -167,6 +167,7 @@ pub(super) struct Session {
     end_probe: Option<EndProbe>,
     failure: Arc<Mutex<Option<String>>>,
     metadata: Metadata,
+    has_audio: bool,
     last_pts: Option<CMTime>,
     seek: Option<Seek>,
     playing: bool,
@@ -251,6 +252,7 @@ impl Session {
                 end_probe: None,
                 failure,
                 metadata,
+                has_audio: false,
                 last_pts: None,
                 seek: None,
                 playing: false,
@@ -317,6 +319,8 @@ impl Session {
             match &self.metadata {
                 Metadata::Tracks(loaded) if loaded.load(Ordering::Acquire) => {
                     check_key(&self.asset, ns_string!("tracks"))?;
+                    self.has_audio = AVMediaTypeAudio
+                        .is_some_and(|kind| self.asset.tracksWithMediaType(kind).count() != 0);
                     let track =
                         self.asset
                             .tracksWithMediaType(AVMediaTypeVideo.ok_or_else(|| {
@@ -351,6 +355,10 @@ impl Session {
             Ok(matches!(self.metadata, Metadata::Ready(..))
                 && self.item.status() == AVPlayerItemStatus::ReadyToPlay)
         }
+    }
+
+    pub(super) fn has_audio(&self) -> bool {
+        self.has_audio
     }
 
     pub(super) fn wants_playing(&mut self, playing: bool) {

@@ -31,6 +31,57 @@ mod smoke {
         )
     }
 
+    fn controls_inside_video(clip: &Path) {
+        let ctx = Context::default();
+        let mut player = NativePlayer::new(clip).unwrap();
+        let mut video = Rect::NOTHING;
+        let output = ctx.run(RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                video = player.ui(ui, vec2(420.0, 240.0)).rect;
+            });
+        });
+        let play = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "▶" => Some(text.pos),
+                _ => None,
+            })
+            .expect("stopped player should show Play");
+        assert!(
+            video.contains(play),
+            "Play must be on the video, got {play:?} outside {video:?}"
+        );
+        let pos = video.center();
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        egui_video::VideoPlayer::ui(&mut player, ui, [420.0, 240.0]);
+                    });
+                },
+            );
+        }
+        assert_eq!(
+            player.state(),
+            State::Loading,
+            "clicking the picture should start playback"
+        );
+        println!("native overlay: play glyph inside the video and click-to-play: OK");
+    }
+
     fn runloop_for(seconds: f64) {
         autoreleasepool(|_| {
             NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(seconds))
@@ -278,6 +329,10 @@ mod smoke {
         assert!(corrupt.take_error().is_none());
         println!("local-only construction and terminal one-shot failure: OK");
 
+        if let Some(clip) = env::var_os("EGUI_VIDEO_NATIVE_SMOKE_OVERLAY") {
+            controls_inside_video(Path::new(&clip));
+            return;
+        }
         let Some(clip) = env::var_os("EGUI_VIDEO_NATIVE_SMOKE_MP4") else {
             println!("Set EGUI_VIDEO_NATIVE_SMOKE_MP4 to the two-color H.264/AAC fixture; skipping playback checks.");
             return;

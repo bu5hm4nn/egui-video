@@ -5,7 +5,7 @@ use super::{
     session::{SeekStatus, VideoOutput, VideoSample},
     NativePlaybackState, NativePlayer, NativeVideoError,
 };
-use egui::{Context, Painter, Rect, TextureHandle, TextureOptions};
+use egui::{Context, Mesh, Rect, TextureHandle, TextureOptions};
 use objc2::rc::autoreleasepool;
 use std::time::{Duration, Instant};
 
@@ -99,10 +99,8 @@ impl VideoDisplay {
         self.geometry.as_ref().map(frame::Geometry::aspect)
     }
 
-    pub(super) fn paint(&self, painter: &Painter, rect: Rect) {
-        if let (Some(texture), Some(geometry)) = (&self.texture, &self.geometry) {
-            painter.add(geometry.mesh(rect, texture.id()));
-        }
+    pub(super) fn mesh(&self, rect: Rect) -> Option<Mesh> {
+        Some(self.geometry.as_ref()?.mesh(rect, self.texture.as_ref()?.id()))
     }
 
     fn apply(

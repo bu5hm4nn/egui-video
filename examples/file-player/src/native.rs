@@ -73,9 +73,7 @@ impl eframe::App for App {
                             ctx.request_repaint();
                         }
                     }
-                    // Leave room below the picture for the native transport and seek controls.
-                    let size =
-                        (ui.available_size() - egui::vec2(0.0, 70.0)).max(egui::Vec2::splat(1.0));
+                    let size = ui.available_size().max(egui::Vec2::splat(1.0));
                     player.ui(ui, size);
                     if let Some(error) = player.take_error() {
                         self.load_error = Some(error.to_string());

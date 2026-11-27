@@ -24,7 +24,9 @@ impl Player {
         self.0.seek(seconds)
     }
     pub fn ui(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
-        self.0.ui(ui, size);
+        // Keep image-oracle captures free of controls; the UI overlay is tested separately.
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        self.0.paint_at(ui, rect);
     }
     pub fn status(&mut self) -> (String, Option<f64>, bool) {
         (

@@ -10,6 +10,10 @@ This project was forked from https://github.com/n00kii/egui-video which appeared
 
 For the FFmpeg backend, video decoding runs on the CPU. Its default renderer converts decoded frames into `egui::ColorImage`. The optional `gpu-glow` feature uploads YUV planes directly and converts them in a shader on an existing egui Glow context.
 
+## Shared playback interface
+
+`Player` (FFmpeg) and `NativePlayer` (AVFoundation) use the same egui overlay: click-to-play, play/pause, timeline, and audio controls. After backend-specific construction, hosts can use `egui_video::VideoPlayer` (including `&mut dyn VideoPlayer`) for the same `ui`, play, pause, stop, position, and seek calls. Existing backend-specific APIs remain available.
+
 ## FFmpeg usage (`video-ffmpeg`)
 ```rust
 /* called once (top level initialization) */

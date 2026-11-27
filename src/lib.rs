@@ -6,6 +6,15 @@ mod ffmpeg;
 #[cfg(feature = "video-ffmpeg")]
 pub use ffmpeg::*;
 
+mod player;
+pub use player::VideoPlayer;
+
+#[cfg(any(
+    feature = "video-ffmpeg",
+    all(feature = "native-macos", target_os = "macos", target_arch = "aarch64")
+))]
+mod overlay;
+
 /// Whether this build includes the native AVFoundation backend (Apple Silicon macOS only).
 ///
 /// This tracks compiled backend availability, not GUI/audio release signoff.

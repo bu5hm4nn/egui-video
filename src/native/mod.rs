@@ -1,10 +1,11 @@
 //! Apple Silicon macOS system playback through an ordinary egui texture.
 
+mod controls;
 mod frame;
 mod playback;
 mod session;
 
-use egui::{Color32, Rect, Response, Sense, Slider, Ui, Vec2};
+use egui::{Color32, Rect, Response, Sense, Ui, Vec2};
 use objc2::{rc::autoreleasepool, MainThreadMarker};
 use playback::{FrameWait, VideoDisplay};
 use session::Session;
@@ -67,6 +68,7 @@ pub struct NativePlayer {
     volume: f32,
     muted: bool,
     scrub: Option<f64>,
+    queued_overlay_seek: Option<f64>,
     pending_error: Option<NativeVideoError>,
 }
 
@@ -98,6 +100,7 @@ impl NativePlayer {
             volume: 1.0,
             muted: false,
             scrub: None,
+            queued_overlay_seek: None,
             pending_error: None,
         })
     }
@@ -263,100 +266,52 @@ impl NativePlayer {
         self.pending_error.take()
     }
 
-    /// Paint black letterboxing and a clipped video image within `rect`, using host-owned
-    /// controls. Fully clipped/hidden UIs stop playback. Requests repaint as needed.
-    pub fn paint_at(&mut self, ui: &Ui, rect: Rect) {
-        if !rect.is_positive()
-            || !rect.is_finite()
-            || !ui.is_rect_visible(rect)
-            || !ui.clip_rect().intersect(rect).is_positive()
-        {
-            self.stop();
-            return;
-        }
-        self.update(ui.ctx());
-        let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 0.0, Color32::BLACK);
-        self.display.paint(&painter, rect);
-    }
-
-    /// Allocate a video region in egui points and add simple playback controls below it.
-    /// Returns the video region's response. For custom layout use [`Self::paint_at`].
-    pub fn ui(&mut self, ui: &mut Ui, size: Vec2) -> Response {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        // Process controls before drawing, so a stop or seek can't paint the old image
-        // on the same pass. Do not offer Play for an offscreen video.
-        if rect.is_positive()
+    fn visible(ui: &Ui, rect: Rect) -> bool {
+        rect.is_positive()
             && rect.is_finite()
             && ui.is_rect_visible(rect)
             && ui.clip_rect().intersect(rect).is_positive()
-        {
-            self.controls(ui);
-        }
-        self.paint_at(ui, rect);
-        response
     }
 
-    fn controls(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let failed = self.state == NativePlaybackState::Failed;
-            let label = if self.wants_playing {
-                "Pause"
-            } else if self.state == NativePlaybackState::Ended {
-                "Replay"
-            } else {
-                "Play"
-            };
-            if ui.add_enabled(!failed, egui::Button::new(label)).clicked() {
-                if self.wants_playing {
-                    self.pause();
-                } else {
-                    self.play();
-                }
-            }
-            if ui
-                .add_enabled(self.session.is_some(), egui::Button::new("Stop"))
-                .clicked()
-            {
-                self.stop();
-            }
-            let mut muted = self.muted;
-            if ui.checkbox(&mut muted, "Mute").changed() {
-                self.set_muted(muted);
-            }
-            let mut volume = self.volume;
-            if ui
-                .add(Slider::new(&mut volume, 0.0..=1.0).text("Volume"))
-                .changed()
-            {
-                self.set_volume(volume);
-            }
-        });
-        if let (Some(duration), Some(position)) = (self.duration(), self.position()) {
-            let mut value = self.scrub.unwrap_or(position);
-            let slider = ui.add_enabled(
-                self.state != NativePlaybackState::Loading,
-                Slider::new(&mut value, 0.0..=duration).suffix(" s"),
-            );
-            if slider.dragged() {
-                self.scrub = Some(value);
-            } else if slider.drag_stopped() || slider.changed() {
-                self.scrub = None;
-                self.seek(value);
-            }
+    fn picture(&mut self, ui: &Ui, rect: Rect) -> egui::Shape {
+        self.update(ui.ctx());
+        self.apply_queued_overlay_seek();
+        let mut shapes = vec![egui::Shape::rect_filled(rect, 0.0, Color32::BLACK)];
+        if let Some(mesh) = self.display.mesh(rect) {
+            shapes.push(mesh.into());
         }
-        match self.state {
-            NativePlaybackState::Loading => {
-                ui.label("Opening video…");
-            }
-            NativePlaybackState::Seeking => {
-                ui.label("Seeking…");
-            }
-            NativePlaybackState::Failed => {
-                ui.label("Video unavailable");
-            }
-            _ => {}
+        egui::Shape::Vec(shapes)
+    }
+
+    /// Paint black letterboxing and a clipped video image within `rect`, using host-owned
+    /// controls. Fully clipped/hidden UIs stop playback. Requests repaint as needed.
+    pub fn paint_at(&mut self, ui: &Ui, rect: Rect) {
+        if !Self::visible(ui, rect) {
+            self.stop();
+            return;
         }
+        ui.painter()
+            .with_clip_rect(rect)
+            .add(self.picture(ui, rect));
+    }
+
+    /// Allocate a video region in egui points with playback controls over the picture.
+    /// Returns the video region's response. For custom layout use [`Self::paint_at`].
+    pub fn ui(&mut self, ui: &mut Ui, size: Vec2) -> Response {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        if !Self::visible(ui, rect) {
+            self.stop();
+            return response;
+        }
+        let painter = ui.painter().with_clip_rect(rect);
+        // Reserve paint order first, then handle controls before selecting the picture.
+        // A stop or seek must not paint the previous texture in this pass.
+        let picture = painter.add(egui::Shape::Noop);
+        let mut overlay = ui.new_child(egui::UiBuilder::new().id_salt(response.id).max_rect(rect));
+        overlay.set_clip_rect(painter.clip_rect());
+        crate::overlay::render_ui(self, &mut overlay, &response);
+        painter.set(picture, self.picture(ui, rect));
+        response
     }
 
     fn release_session(&mut self) {
@@ -367,6 +322,7 @@ impl NativePlayer {
         self.awaiting_frame = None;
         self.first_poll = None;
         self.scrub = None;
+        self.queued_overlay_seek = None;
     }
 
     fn fail(&mut self, err: NativeVideoError) {
