@@ -17,13 +17,16 @@ authors = ["n00kii", "bu5hm4nn"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
+default = []
+video-ffmpeg = ["dep:ffmpeg-next", "dep:sdl2", "dep:anyhow", "dep:timer", "dep:chrono", "dep:ringbuf", "dep:parking_lot", "dep:itertools"]
 from_bytes = ["dep:tempfile"]
-gpu-glow = ["dep:egui_glow"]
-diagnostics = ["dep:libc"]
+gpu-glow = ["video-ffmpeg", "dep:egui_glow"]
+diagnostics = ["video-ffmpeg", "dep:libc"]
+native-macos = ["dep:block2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-foundation"]
 
 [workspace.dependencies]
 egui = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", features = [ "default" ] }
-eframe = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", features = [ "default" ] }
+eframe = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", default-features = false }
 rfd = "0.11.0"
 ffmpeg-next = "~9.0.0"
 sdl2 = { version = "0.39", features = [ "bundled" ] }
@@ -31,18 +34,35 @@ sdl2 = { version = "0.39", features = [ "bundled" ] }
 [dependencies]
 egui = { workspace = true }
 egui_glow = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", default-features = false, optional = true }
-ffmpeg-next = { workspace = true }
-sdl2 = { workspace = true }
-anyhow = "1.0.66"
-timer = "0.2.0"
-chrono = "0.4.22"
-tempfile = {version = "3.3.0", optional = true}
-ringbuf = "0.3.1"
-parking_lot = "0.12.1"
-itertools = "0.10.5"
+ffmpeg-next = { workspace = true, optional = true }
+sdl2 = { workspace = true, optional = true }
+anyhow = { version = "1.0.66", optional = true }
+timer = { version = "0.2.0", optional = true }
+chrono = { version = "0.4.22", optional = true }
+tempfile = {version = "3.27.0", optional = true}
+ringbuf = { version = "0.3.1", optional = true }
+parking_lot = { version = "0.12.1", optional = true }
+itertools = { version = "0.10.5", optional = true }
+
+# Intel is deliberately not enabled until tested on real Intel hardware.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+block2 = { version = "0.6.2", optional = true }
+objc2 = { version = "0.6.5", optional = true }
+objc2-av-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "AVAsset", "AVAssetTrack", "AVAssetTrackSegment", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "block2", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
+objc2-core-media = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CMTime", "CMTimeRange", "objc2"] }
+objc2-core-video = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "objc2", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSValue", "block2", "objc2-core-foundation"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 libc = "0.2"
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSRunLoop"] }
+
+[[test]]
+name = "native_smoke"
+harness = false
+required-features = ["native-macos", "from_bytes"]

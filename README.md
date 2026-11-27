@@ -1,13 +1,16 @@
 # egui-video, a video playing library for [`egui`](https://github.com/emilk/egui)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/n00kii/egui-video/blob/main/README.md)
 
-plays videos in egui from file path or from bytes using ffmpeg library as the decoder backend
+Plays local videos in egui, with two explicit, default-off backends:
+
+- `native-macos`: AVFoundation on Apple Silicon macOS, using a regular egui texture in Glow or wgpu. See the [native player example and host handoff](docs/native-macos.md).
+- `video-ffmpeg`: the existing FFmpeg/SDL2 player, described below. Enable `from_bytes` with either backend if the source is downloaded bytes rather than a local path.
 
 This project was forked from https://github.com/n00kii/egui-video which appeared abandoned.
 
-Video decoding runs on the CPU. The default renderer converts decoded frames into `egui::ColorImage`. The optional `gpu-glow` feature uploads YUV planes directly and converts them in a shader on an existing egui Glow context.
+For the legacy backend, video decoding runs on the CPU. Its default renderer converts decoded frames into `egui::ColorImage`. The optional `gpu-glow` feature uploads YUV planes directly and converts them in a shader on an existing egui Glow context.
 
-## usage:
+## Legacy usage (`video-ffmpeg`)
 ```rust
 /* called once (top level initialization) */
 

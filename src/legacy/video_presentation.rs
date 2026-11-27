@@ -1,11 +1,11 @@
-use crate::{
+use crate::legacy::{
     glow_video::{GlowVideoEvent, GlowVideoSlot},
     video_frame::YuvFrame,
 };
 #[cfg(feature = "diagnostics")]
-use crate::{playback_trace::PlaybackTrace, BenchState};
+use crate::legacy::{playback_trace::PlaybackTrace, BenchState};
 use egui::{Painter, Rect};
-use ffmpeg::frame::Video;
+use ffmpeg_next::frame::Video;
 use parking_lot::Mutex;
 use std::sync::Arc;
 #[cfg(feature = "diagnostics")]
@@ -145,7 +145,7 @@ impl Handoff {
 }
 
 impl GlowPresentation {
-    pub(crate) fn new(renderer: &crate::GlowVideoRenderer) -> Self {
+    pub(crate) fn new(renderer: &crate::legacy::GlowVideoRenderer) -> Self {
         Self {
             slot: renderer.slot(),
             handoff: Arc::new(Mutex::new(Handoff {
@@ -244,7 +244,7 @@ impl GlowPresentation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ffmpeg::format::Pixel;
+    use ffmpeg_next::format::Pixel;
 
     fn frame() -> YuvFrame {
         let mut frame = Video::new(Pixel::YUV420P, 8, 8);

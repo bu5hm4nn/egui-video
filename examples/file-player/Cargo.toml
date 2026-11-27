@@ -13,10 +13,10 @@ diagnostics = ["egui-video/diagnostics"]
 
 [dependencies]
 tracing-subscriber = "0.3"
-egui-video = { path = "../../", default-features = false }
+egui-video = { path = "../../", default-features = false, features = ["video-ffmpeg"] }
 ffmpeg-next = { workspace = true }
 egui = { workspace = true }
-eframe = { workspace = true, features = ["glow"] }
+eframe = { workspace = true, features = ["default", "glow"] }
 rfd = { workspace = true }
 sdl2 = { workspace = true, features = [ "bundled" ] }
 
