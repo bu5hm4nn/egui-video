@@ -5,12 +5,18 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+# Byte loading is opt-in even for the CPU renderer; combine both features to test GPU feed playback.
+gpu-glow = ["egui-video/gpu-glow"]
+feed-fixture = ["egui-video/from_bytes"]
+diagnostics = ["egui-video/diagnostics"]
+
 [dependencies]
 tracing-subscriber = "0.3"
-egui-video = { path = "../../" }
+egui-video = { path = "../../", default-features = false }
 ffmpeg-next = { workspace = true }
 egui = { workspace = true }
-eframe = { workspace = true }
+eframe = { workspace = true, features = ["glow"] }
 rfd = { workspace = true }
 sdl2 = { workspace = true, features = [ "bundled" ] }
 

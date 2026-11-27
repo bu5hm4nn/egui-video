@@ -21,18 +21,45 @@ use parking_lot::Mutex;
 use ringbuf::SharedRb;
 use sdl2::audio::{self, AudioCallback, AudioFormat, AudioSpecDesired};
 use std::sync::Arc;
+#[cfg(feature = "diagnostics")]
+use std::time::Instant;
 use std::time::UNIX_EPOCH;
 use timer::{Guard, Timer};
 
 #[cfg(feature = "from_bytes")]
-use tempfile::NamedTempFile;
-#[cfg(feature = "from_bytes")]
 use std::io::Write;
+#[cfg(feature = "from_bytes")]
+use tempfile::NamedTempFile;
+
+#[cfg(feature = "gpu-glow")]
+mod glow_video;
+#[cfg(feature = "diagnostics")]
+mod playback_trace;
+#[cfg(feature = "gpu-glow")]
+mod video_frame;
+#[cfg(feature = "diagnostics")]
+mod video_metrics;
+#[cfg(feature = "diagnostics")]
+use playback_trace::{ms, PlaybackTrace};
+#[cfg(feature = "gpu-glow")]
+mod video_presentation;
+
+#[cfg(feature = "gpu-glow")]
+pub use glow_video::GlowVideoRenderer;
+#[cfg(feature = "diagnostics")]
+use video_metrics::Benchmark;
+#[cfg(feature = "diagnostics")]
+pub use video_metrics::VideoBenchmark;
+#[cfg(feature = "gpu-glow")]
+use video_presentation::{FrameStamp, GlowPresentation, Handoff, QueuedFrame};
+
+#[cfg(feature = "diagnostics")]
+type BenchState = Arc<Mutex<Option<Benchmark>>>;
 
 fn format_duration(dur: Duration) -> String {
     let dt = match DateTime::<Utc>::from(UNIX_EPOCH).checked_add_signed(dur) {
         Some(dt) => dt,
-        None => return "!!:!!:!!".to_string()
+        None => return "!!:!!:!!".to_string(),
     };
     if dt.format("%H").to_string().parse::<i64>().unwrap() > 0 {
         dt.format("%H:%M:%S").to_string()
@@ -62,12 +89,20 @@ pub struct Player {
     /// The framerate of the video stream.
     pub framerate: f64,
     texture_options: TextureOptions,
-    /// The player's texture handle.
+    /// The CPU video texture (a small poster when GPU video is active).
     pub texture_handle: TextureHandle,
+    #[cfg(feature = "gpu-glow")]
+    glow: Option<GlowPresentation>,
+    #[cfg(feature = "diagnostics")]
+    benchmark: BenchState,
+    #[cfg(feature = "diagnostics")]
+    trace: PlaybackTrace,
     /// The height of the video stream.
     pub height: u32,
     /// The width of the video stream.
     pub width: u32,
+    // Drop order matters: signal in-flight audio callbacks before the timers are joined.
+    _stop_on_drop: StopOnDrop,
     frame_timer: Timer,
     audio_timer: Timer,
     audio_thread: Option<Guard>,
@@ -113,6 +148,12 @@ pub struct VideoStreamer {
     video_elapsed_ms: Cache<i64>,
     _audio_elapsed_ms: Cache<i64>,
     output_size: (u32, u32),
+    #[cfg(feature = "diagnostics")]
+    time_base: Rational,
+    #[cfg(feature = "diagnostics")]
+    first_timestamp: Option<i64>,
+    seek_resume: Option<(f32, PlayerState)>,
+    reported_output_error: bool,
 }
 
 /// Streams audio.
@@ -179,6 +220,13 @@ impl<T: Copy> Cache<T> {
     }
 }
 
+fn nominal_frame_period(framerate: f64) -> std::time::Duration {
+    std::time::Duration::try_from_secs_f64(1.0 / framerate)
+        .ok()
+        .filter(|period| !period.is_zero())
+        .unwrap_or(std::time::Duration::from_millis(33))
+}
+
 const AV_TIME_BASE_RATIONAL: Rational = Rational(1, AV_TIME_BASE);
 const MILLISEC_TIME_BASE: Rational = Rational(1, 1000);
 
@@ -199,14 +247,61 @@ impl Player {
             format_duration(Duration::milliseconds(self.duration_ms))
         )
     }
-    fn reset(&mut self, start_playing: bool) {
-        self.video_streamer.lock().reset(start_playing);
+    fn reset_for_playback(&mut self, _wait_for_glow: bool) {
+        {
+            let mut stream = self.video_streamer.lock();
+            stream.seek_resume = None;
+            #[cfg(feature = "gpu-glow")]
+            if let Some(glow) = &self.glow {
+                let mut handoff = glow.handoff.lock();
+                handoff.invalidate();
+                if _wait_for_glow {
+                    handoff.arm_startup();
+                }
+            }
+            stream.reset(true);
+        }
         if let Some(audio_decoder) = self.audio_streamer.as_mut() {
-            audio_decoder.lock().reset(start_playing);
+            audio_decoder.lock().reset(true);
         }
     }
     fn set_state(&mut self, new_state: PlayerState) {
-        self.player_state.set(new_state)
+        #[cfg(feature = "diagnostics")]
+        if new_state != PlayerState::Playing {
+            self.trace.suspend();
+        }
+        if matches!(new_state, PlayerState::Stopped | PlayerState::Seeking(_))
+            && new_state != self.player_state.get_updated()
+        {
+            {
+                let mut stream = self.video_streamer.lock();
+                stream.seek_resume = None;
+                #[cfg(feature = "gpu-glow")]
+                if let Some(glow) = &self.glow {
+                    glow.handoff.lock().invalidate();
+                }
+                self.player_state.set(new_state);
+            }
+            #[cfg(feature = "gpu-glow")]
+            if let (PlayerState::Stopped, Some(glow)) = (new_state, &self.glow) {
+                glow.slot.release();
+            }
+        } else {
+            self.player_state.set(new_state);
+        }
+    }
+
+    fn finish_seek(&mut self) {
+        let resume = self
+            .preseek_player_state
+            .take()
+            .unwrap_or(PlayerState::Playing);
+        let mut stream = self.video_streamer.lock();
+        if let PlayerState::Seeking(target) = self.player_state.get_updated() {
+            // Keep the final target active until the video timer has handled it, even if the
+            // pointer was released before the next tick.
+            stream.seek_resume = Some((target, resume));
+        }
     }
     /// Pause the stream.
     pub fn pause(&mut self) {
@@ -214,11 +309,19 @@ impl Player {
     }
     /// Unpause the stream.
     pub fn unpause(&mut self) {
-        self.set_state(PlayerState::Playing)
+        #[cfg(feature = "diagnostics")]
+        if self.trace.enabled() && self.player_state.get_updated() == PlayerState::Paused {
+            let now = Instant::now();
+            self.trace
+                .begin("resume", now, now, self.framerate, self.uses_gpu());
+        }
+        self.set_state(PlayerState::Playing);
     }
     /// Stop the stream.
     pub fn stop(&mut self) {
-        self.set_state(PlayerState::Stopped)
+        self.set_state(PlayerState::Stopped);
+        self.frame_thread = None;
+        self.audio_thread = None;
     }
     fn duration_frac(&mut self) -> f32 {
         self.video_elapsed_ms.get() as f32 / self.duration_ms as f32
@@ -228,19 +331,127 @@ impl Player {
         let texture_options = self.texture_options.clone();
         let ctx = self.ctx_ref.clone();
         let stream_decoder = Arc::clone(&self.video_streamer);
-        let wait_duration = Duration::milliseconds((1000. / self.framerate) as i64);
+        // Whole-millisecond ticks make 24 fps play at 24.39 fps, and 60 at 62.5.
+        let wait_duration = Duration::from_std(nominal_frame_period(self.framerate))
+            .unwrap_or_else(|_| Duration::milliseconds(33));
         let duration_ms = self.duration_ms;
+        #[cfg(feature = "diagnostics")]
+        let benchmark = self.benchmark.clone();
+        #[cfg(feature = "diagnostics")]
+        let trace = self.trace.clone();
+        #[cfg(feature = "diagnostics")]
+        let fps = self.framerate;
+        #[cfg(feature = "gpu-glow")]
+        let handoff = self.glow.as_ref().map(|glow| glow.handoff.clone());
         let frame_timer_guard = self.frame_timer.schedule_repeating(wait_duration, move || {
+            let mut decoder = stream_decoder.lock();
+            #[cfg(feature = "gpu-glow")]
+            if let Some(handoff) = &handoff {
+                decoder.apply_glow_failure(handoff, &mut texture_handle, texture_options, &ctx);
+                if handoff.lock().blocks_decode() {
+                    return;
+                }
+            }
+            #[cfg(feature = "diagnostics")]
+            let started = Instant::now();
+            #[cfg(feature = "diagnostics")]
+            let mut observation = None;
+            #[cfg(feature = "diagnostics")]
+            let trace_playing =
+                trace.enabled() && decoder.player_state.get_true() == PlayerState::Playing;
+            process_stream_state(
+                &mut *decoder,
+                duration_ms,
+                true,
+                VideoStreamer::next_decoded_frame,
+                |decoder, frame| {
+                    #[cfg(feature = "diagnostics")]
+                    let decoded_at = Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let media_ms = decoder.media_timestamp(&frame);
+                    #[cfg(feature = "diagnostics")]
+                    if let Some(bench) = benchmark.lock().as_mut() {
+                        bench.observe_timestamp(media_ms);
+                    }
+                    #[cfg(feature = "gpu-glow")]
+                    let result = if let Some(handoff) = &handoff {
+                        decoder.publish_glow(
+                            handoff,
+                            frame,
+                            #[cfg(feature = "diagnostics")]
+                            media_ms,
+                            #[cfg(feature = "diagnostics")]
+                            &benchmark,
+                            #[cfg(feature = "diagnostics")]
+                            &trace,
+                        )
+                    } else {
+                        Some(frame)
+                    };
+                    #[cfg(not(feature = "gpu-glow"))]
+                    let result = Some(frame);
+                    if let Some(frame) = result {
+                        decoder.publish_cpu(frame, &mut texture_handle, texture_options, &ctx);
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        let published_at = Instant::now();
+                        let output = published_at - decoded_at;
+                        if let Some(bench) = benchmark.lock().as_mut() {
+                            bench.worker(media_ms, decoded_at - started, output);
+                        }
+                        if trace_playing {
+                            observation =
+                                Some((published_at, media_ms, decoded_at - started, output));
+                        }
+                    }
+                },
+            );
+            if let Some((target, resume)) = decoder.seek_resume.take() {
+                if decoder.player_state.get_updated() == PlayerState::Seeking(target) {
+                    #[cfg(feature = "diagnostics")]
+                    if trace.enabled() && resume == PlayerState::Playing {
+                        #[cfg(feature = "gpu-glow")]
+                        let gpu = handoff
+                            .as_ref()
+                            .is_some_and(|handoff| handoff.lock().enabled());
+                        #[cfg(not(feature = "gpu-glow"))]
+                        let gpu = false;
+                        let now = Instant::now();
+                        trace.begin("after seek", now, now, fps, gpu);
+                    }
+                    decoder.player_state.set(resume);
+                }
+            }
+            drop(decoder);
+            #[cfg(feature = "diagnostics")]
+            if let Some((now, media_ms, decode, output)) = observation {
+                trace.worker(now, media_ms, decode, output);
+            }
             ctx.request_repaint();
-            stream_decoder
-                .lock()
-                .process_state(duration_ms, true, |frame| {
-                    texture_handle.set(frame, texture_options)
-                });
         });
         self.frame_thread = Some(frame_timer_guard);
+        self.start_audio_if_ready();
+    }
 
+    fn start_audio_if_ready(&mut self) {
+        if self.frame_thread.is_none()
+            || self.audio_thread.is_some()
+            || !matches!(
+                self.player_state.get_updated(),
+                PlayerState::Playing | PlayerState::Seeking(_)
+            )
+        {
+            return;
+        }
+        #[cfg(feature = "gpu-glow")]
+        if let Some(glow) = &self.glow {
+            if !glow.handoff.lock().audio_ready() {
+                return;
+            }
+        }
         if let Some(audio_decoder) = self.audio_streamer.as_ref() {
+            let duration_ms = self.duration_ms;
             let audio_decoder = Arc::clone(&audio_decoder);
             let audio_timer_guard =
                 self.audio_timer
@@ -251,12 +462,32 @@ impl Player {
                     });
             self.audio_thread = Some(audio_timer_guard);
         }
+        #[cfg(feature = "gpu-glow")]
+        if let Some(glow) = &self.glow {
+            // Give audio and continued video decoding the same startup boundary.
+            // Also release the gate for video-only clips.
+            glow.handoff.lock().release_startup();
+        }
     }
     /// Start the stream.
     pub fn start(&mut self) {
+        #[cfg(feature = "diagnostics")]
+        let started = Instant::now();
+        #[cfg(feature = "diagnostics")]
+        self.trace.suspend();
         self.frame_thread = None;
         self.audio_thread = None;
-        self.reset(true);
+        self.reset_for_playback(true);
+        #[cfg(feature = "diagnostics")]
+        if self.trace.enabled() {
+            self.trace.begin(
+                "start",
+                started,
+                Instant::now(),
+                self.framerate,
+                self.uses_gpu(),
+            );
+        }
         self.spawn_timers();
     }
 
@@ -277,10 +508,20 @@ impl Player {
 
         match self.player_state.get_updated() {
             PlayerState::EndOfFile => {
+                #[cfg(feature = "gpu-glow")]
+                if self
+                    .glow
+                    .as_ref()
+                    .is_some_and(|glow| glow.handoff.lock().waiting_for_first_draw())
+                {
+                    // Some decoders emit the first frame only while draining at EOF.
+                    // Do not discard it by stopping or looping before it can be drawn.
+                    return;
+                }
                 if self.looping {
                     reset_stream = true;
                 } else {
-                    self.player_state.set(PlayerState::Stopped);
+                    self.stop();
                 }
             }
             PlayerState::Stopped => {
@@ -291,18 +532,120 @@ impl Player {
         }
 
         if reset_stream {
-            self.reset(true);
+            self.reset_for_playback(false);
         }
+        #[cfg(feature = "gpu-glow")]
+        if let Some(glow) = &self.glow {
+            let (enabled, extent) = {
+                let state = glow.handoff.lock();
+                (state.enabled(), state.display_size())
+            };
+            if let Some((width, height)) = extent {
+                self.width = width;
+                self.height = height;
+            }
+            if !enabled {
+                // A paint failure can happen while stopped or paused, with no subsequent decode.
+                self.video_streamer.lock().apply_glow_failure(
+                    &glow.handoff,
+                    &mut self.texture_handle,
+                    self.texture_options,
+                    &self.ctx_ref,
+                );
+                self.glow = None;
+            }
+        }
+        self.start_audio_if_ready();
+    }
+
+    /// Whether the player is using the Glow YUV path rather than CPU video.
+    pub fn uses_gpu(&self) -> bool {
+        #[cfg(feature = "gpu-glow")]
+        if let Some(glow) = &self.glow {
+            return glow.handoff.lock().enabled();
+        }
+        false
+    }
+
+    #[cfg(feature = "diagnostics")]
+    /// Begin collecting benchmark samples for a range of presentation timestamps in milliseconds.
+    /// Call after construction and before playback. The range is relative to the video stream start.
+    pub fn enable_benchmark(&mut self, window: std::ops::Range<i64>) {
+        *self.benchmark.lock() = Some(Benchmark::new(window));
+    }
+
+    #[cfg(feature = "diagnostics")]
+    /// Take the benchmark report once playback reaches the end of the measurement window.
+    pub fn take_benchmark(&mut self) -> Option<VideoBenchmark> {
+        let finished = {
+            let mut benchmark = self.benchmark.lock();
+            if !benchmark.as_ref().is_some_and(Benchmark::finished) {
+                return None;
+            }
+            benchmark.take()?
+        };
+        finished.report()
+    }
+
+    fn video_image(&self, size: egui::Vec2) -> Image<'static> {
+        let source = egui::load::SizedTexture::new(
+            self.texture_handle.id(),
+            vec2(self.width as f32, self.height as f32),
+        );
+        #[cfg(feature = "gpu-glow")]
+        let tint = if let Some(glow) = &self.glow {
+            // Keep the poster for the first paint and for stopped/evicted entries, without
+            // filling the video rect twice per frame during steady-state GPU playback.
+            let tint = if glow.has_image() && self.player_state.cached_value != PlayerState::Stopped
+            {
+                Color32::TRANSPARENT
+            } else {
+                Color32::WHITE
+            };
+            tint
+        } else {
+            Color32::WHITE
+        };
+        let image = Image::from_texture(source)
+            .max_size(size)
+            .maintain_aspect_ratio(true)
+            .sense(Sense::click());
+        #[cfg(feature = "gpu-glow")]
+        let image = image.tint(tint);
+        image
+    }
+
+    fn draw_video(&self, ui: &Ui, response: &Response) {
+        #[cfg(feature = "gpu-glow")]
+        if let Some(glow) = &self.glow {
+            let state = self.player_state.cached_value;
+            if self.uses_gpu() && state != PlayerState::Stopped && ui.is_rect_visible(response.rect)
+            {
+                if state == PlayerState::Playing {
+                    // Keep the owning viewport ticking even when a worker wakeup is
+                    // coalesced. The worker still requests an immediate repaint on publish.
+                    ui.ctx()
+                        .request_repaint_after(nominal_frame_period(self.framerate));
+                }
+                glow.paint(
+                    ui.painter(),
+                    response.rect,
+                    #[cfg(feature = "diagnostics")]
+                    &self.benchmark,
+                    #[cfg(feature = "diagnostics")]
+                    &self.trace,
+                );
+            }
+        }
+        #[cfg(not(feature = "gpu-glow"))]
+        let _ = (ui, response);
     }
 
     /// Draw the player's ui.
     pub fn ui(&mut self, ui: &mut Ui, size: [f32; 2]) -> egui::Response {
         self.process_state();
-        let image = Image::from_texture(&self.texture_handle)
-            .max_size(size.into())
-            .maintain_aspect_ratio(true)
-            .sense(Sense::click());
-        let response = ui.add(image);
+        let response = ui.add(self.video_image(size.into()));
+        self.draw_video(ui, &response);
         self.render_ui(ui, &response);
         response
     }
@@ -310,16 +653,27 @@ impl Player {
     /// Draw the player's ui with a specific rect.
     pub fn ui_at(&mut self, ui: &mut Ui, rect: Rect) -> egui::Response {
         self.process_state();
-        let image = Image::from_texture(&self.texture_handle)
-            .max_size(rect.size())
-            .maintain_aspect_ratio(true)
-            .sense(Sense::click());
-        let response = ui.put(rect, image);
+        let response = ui.put(rect, self.video_image(rect.size()));
+        self.draw_video(ui, &response);
         self.render_ui(ui, &response);
         response
     }
 
+    fn toggle_playback(&mut self) {
+        match self.player_state.get() {
+            PlayerState::Stopped | PlayerState::EndOfFile => self.start(),
+            PlayerState::Paused => self.unpause(),
+            PlayerState::Playing => self.pause(),
+            PlayerState::Seeking(_) => (),
+        }
+    }
+
     fn render_ui(&mut self, ui: &mut Ui, playback_response: &Response) -> Option<Rect> {
+        use egui::PointerButton::Primary;
+
+        if playback_response.clicked() {
+            self.toggle_playback();
+        }
         let hovered = ui.rect_contains_pointer(playback_response.rect);
         let currently_seeking = matches!(self.player_state.get(), PlayerState::Seeking(_));
         let is_stopped = matches!(self.player_state.get(), PlayerState::Stopped);
@@ -330,33 +684,14 @@ impl Player {
             0.2,
         );
 
-        if seekbar_anim_frac > 0. {
-            let seekbar_width_offset = 20.;
-            let fullseekbar_width = playback_response.rect.width() - seekbar_width_offset;
-
+        let seekbar_width_offset = 20.;
+        let fullseekbar_width = playback_response.rect.width() - seekbar_width_offset;
+        if seekbar_anim_frac > 0. && fullseekbar_width > 0. {
             let seekbar_width = if let PlayerState::Seeking(h) = self.player_state.get() {
                 fullseekbar_width * h
             } else {
                 fullseekbar_width * self.duration_frac()
             };
-            if playback_response.clicked() {
-                let mut reset_stream = false;
-                let mut start_stream = false;
-
-                match self.player_state.get() {
-                    PlayerState::Stopped => start_stream = true,
-                    PlayerState::EndOfFile => reset_stream = true,
-                    PlayerState::Paused => self.player_state.set(PlayerState::Playing),
-                    PlayerState::Playing => self.player_state.set(PlayerState::Paused),
-                    _ => (),
-                }
-
-                if reset_stream {
-                    self.reset(true);
-                } else if start_stream {
-                    self.start();
-                }
-            }
             let seekbar_offset = 20.;
             let seekbar_pos = playback_response.rect.left_bottom()
                 + vec2(seekbar_width_offset / 2., -seekbar_offset);
@@ -366,13 +701,17 @@ impl Player {
 
             let mut seekbar_rect =
                 Rect::from_min_size(seekbar_pos, vec2(seekbar_width, seekbar_height));
-            let seekbar_interact_rect = fullseekbar_rect.expand(10.);
-            ui.interact(seekbar_interact_rect, playback_response.id, Sense::drag());
-
-            let seekbar_hovered = ui.rect_contains_pointer(seekbar_interact_rect);
+            let seekbar_interact_rect = fullseekbar_rect
+                .expand(10.)
+                .intersect(playback_response.rect);
+            let seekbar_response = ui.interact(
+                seekbar_interact_rect,
+                playback_response.id.with("seekbar"),
+                Sense::click_and_drag(),
+            );
             let seekbar_hover_anim_frac = ui.ctx().animate_bool_with_time(
                 playback_response.id.with("seekbar_hover_anim"),
-                seekbar_hovered || currently_seeking,
+                seekbar_response.hovered() || currently_seeking,
                 0.2,
             );
 
@@ -382,45 +721,34 @@ impl Player {
                 seekbar_rect.set_top(new_top);
             }
 
-            if seekbar_hovered || currently_seeking {
-                if let Some(hover_pos) = ui.ctx().input(|i| i.pointer.hover_pos()) {
-                    let seek_frac = ((hover_pos - playback_response.rect.left_top()).x
-                        - seekbar_width_offset / 2.)
-                        .max(0.)
-                        .min(fullseekbar_width)
-                        / fullseekbar_width;
-                    if ui.ctx().input(|i| i.pointer.primary_down()) {
-                        if is_stopped {
-                            self.reset(true);
-                            self.spawn_timers();
-                        }
-                        if !currently_seeking {
-                            self.preseek_player_state = Some(self.player_state.get_updated());
-                        }
-                        self.set_state(PlayerState::Seeking(seek_frac));
-                        self.last_seek_ms =
-                            Some((seek_frac as f64 * self.duration_ms as f64) as i64);
-                        seekbar_rect.set_right(
-                            hover_pos
-                                .x
-                                .min(fullseekbar_rect.right())
-                                .max(fullseekbar_rect.left()),
-                        );
-                    } else if ui.ctx().input(|i| i.pointer.any_released()) {
-                        if let Some(previous_state) = self.preseek_player_state.take() {
-                            self.set_state(previous_state)
-                        } else {
-                            self.set_state(PlayerState::Playing)
-                        }
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let seek_released =
+                seekbar_response.clicked_by(Primary) || seekbar_response.drag_stopped_by(Primary);
+            let seek_held = primary_down && seekbar_response.is_pointer_button_down_on();
+            if seek_held || seek_released {
+                if let Some(pos) = seekbar_response.interact_pointer_pos() {
+                    let seek_frac =
+                        ((pos.x - fullseekbar_rect.left()) / fullseekbar_width).clamp(0., 1.);
+                    if is_stopped {
+                        self.start();
                     }
+                    if !currently_seeking {
+                        self.preseek_player_state = Some(self.player_state.get_updated());
+                    }
+                    self.set_state(PlayerState::Seeking(seek_frac));
+                    self.last_seek_ms = Some((seek_frac as f64 * self.duration_ms as f64) as i64);
+                    seekbar_rect.set_right(fullseekbar_rect.left() + seek_frac * fullseekbar_width);
                 }
+            }
+            if !primary_down
+                && (seek_released || currently_seeking && self.preseek_player_state.is_some())
+            {
+                self.finish_seek();
             }
             let text_color = Color32::WHITE.linear_multiply(seekbar_anim_frac);
 
-            let pause_icon = if is_paused {
+            let pause_icon = if is_paused || is_stopped {
                 "▶"
-            } else if is_stopped {
-                "◼"
             } else if currently_seeking {
                 "↔"
             } else {
@@ -470,13 +798,25 @@ impl Player {
             );
             ui.painter()
                 .rect_filled(seekbar_rect, Rounding::ZERO, seekbar_color);
-            ui.painter().text(
+            let pause_rect = ui.painter().text(
                 pause_icon_pos,
                 Align2::LEFT_BOTTOM,
                 pause_icon,
                 icon_font_id.clone(),
                 text_color,
             );
+            if !currently_seeking
+                && ui
+                    .interact(
+                        pause_rect.expand(2.).intersect(playback_response.rect),
+                        playback_response.id.with("play_pause"),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                self.toggle_playback();
+            }
 
             ui.painter().text(
                 duration_text_pos,
@@ -529,12 +869,15 @@ impl Player {
                 let sound_hovered = ui.rect_contains_pointer(sound_icon_rect);
                 let sound_slider_hovered = ui.rect_contains_pointer(sound_slider_interact_rect);
                 let sound_anim_id = playback_response.id.with("sound_anim");
+                let sound_slider_id = playback_response.id.with("sound_slider_sense");
                 let mut sound_anim_frac: f32 = ui
                     .ctx()
                     .memory_mut(|m| *m.data.get_temp_mut_or_default(sound_anim_id));
                 sound_anim_frac = ui.ctx().animate_bool_with_time(
                     sound_anim_id,
-                    sound_hovered || (sound_slider_hovered && sound_anim_frac > 0.),
+                    sound_hovered
+                        || (sound_slider_hovered && sound_anim_frac > 0.)
+                        || ui.ctx().is_being_dragged(sound_slider_id),
                     0.2,
                 );
                 ui.ctx()
@@ -558,21 +901,19 @@ impl Player {
 
                 ui.painter()
                     .rect_filled(sound_bar_rect, Rounding::same(5), sound_bar_color);
-                let sound_slider_resp = ui.interact(
-                    sound_slider_rect,
-                    playback_response.id.with("sound_slider_sense"),
-                    Sense::click_and_drag(),
-                );
-                if sound_anim_frac > 0. && sound_slider_resp.clicked()
-                    || sound_slider_resp.dragged()
-                {
-                    if let Some(hover_pos) = ui.ctx().input(|i| i.pointer.hover_pos()) {
-                        let sound_frac = 1.
-                            - ((hover_pos - sound_slider_rect.left_top()).y
-                                / sound_slider_rect.height())
-                            .max(0.)
-                            .min(1.);
-                        self.audio_volume.set(sound_frac * self.max_audio_volume);
+                if sound_anim_frac > 0. {
+                    let slider = ui.interact(
+                        sound_slider_rect.intersect(playback_response.rect),
+                        sound_slider_id,
+                        Sense::click_and_drag(),
+                    );
+                    if slider.clicked_by(Primary) || slider.dragged_by(Primary) {
+                        if let Some(pos) = slider.interact_pointer_pos() {
+                            let sound_frac = 1.
+                                - ((pos.y - sound_slider_rect.top()) / sound_slider_rect.height())
+                                    .clamp(0., 1.);
+                            self.audio_volume.set(sound_frac * self.max_audio_volume);
+                        }
                     }
                 }
             }
@@ -584,18 +925,48 @@ impl Player {
     }
 
     #[cfg(feature = "from_bytes")]
-    /// Create a new [`Player`] from input bytes.
+    /// Create a new [`Player`] from input bytes, using the same renderer selection as [`Self::new`].
     pub fn new_from_bytes(ctx: &egui::Context, input_bytes: &[u8]) -> Result<Self> {
+        Self::from_bytes_with(input_bytes, |path| Self::new(ctx, path))
+    }
+
+    #[cfg(all(feature = "from_bytes", feature = "gpu-glow"))]
+    /// Create a byte-fed player using the host's Glow renderer; keep the backing file for audio.
+    pub fn new_from_bytes_glow(
+        ctx: &egui::Context,
+        input_bytes: &[u8],
+        renderer: &GlowVideoRenderer,
+    ) -> Result<Self> {
+        Self::from_bytes_with(input_bytes, |path| Self::new_glow(ctx, path, renderer))
+    }
+
+    #[cfg(feature = "from_bytes")]
+    fn from_bytes_with(
+        input_bytes: &[u8],
+        open: impl FnOnce(&String) -> Result<Self>,
+    ) -> Result<Self> {
+        #[cfg(feature = "diagnostics")]
+        let started = Instant::now();
         let mut file = tempfile::Builder::new().tempfile()?;
         file.write_all(input_bytes)?;
-        let path = file.path().to_string_lossy().to_string();
-        let mut slf = Self::new(ctx, &path)?;
-        slf.temp_file = Some(file);
-        Ok(slf)
+        #[cfg(feature = "diagnostics")]
+        let copied = started.elapsed();
+        let path = file.path().to_string_lossy().into_owned();
+        let mut player = open(&path)?;
+        player.temp_file = Some(file);
+        #[cfg(feature = "diagnostics")]
+        player.trace.log(format_args!(
+            "byte input tempfile: bytes={} wall_ms={:.2}",
+            input_bytes.len(),
+            ms(copied)
+        ));
+        Ok(player)
     }
 
     /// Initializes the audio stream (if there is one), required for making a [`Player`] output audio.
     pub fn with_audio(mut self, audio_device: &mut AudioDevice) -> Result<Self> {
+        #[cfg(feature = "diagnostics")]
+        let started = Instant::now();
         let audio_input_context = input(&self.input_path)?;
         let audio_stream = audio_input_context.streams().best(Type::Audio);
 
@@ -636,17 +1007,58 @@ impl Player {
             None
         };
         self.audio_streamer = audio_streamer.map(|s| Arc::new(Mutex::new(s)));
+        #[cfg(feature = "diagnostics")]
+        self.trace.log(format_args!(
+            "audio setup: has_audio={} wall_ms={:.2}",
+            self.audio_streamer.is_some(),
+            ms(started.elapsed())
+        ));
         Ok(self)
     }
 
-    /// Create a new [`Player`].
+    /// Create a new [`Player`]. Uses CPU video unless a Glow renderer has been
+    /// installed on this egui context via `GlowVideoRenderer::install`.
     pub fn new(ctx: &egui::Context, input_path: &String) -> Result<Self> {
-        let input_context = input(&input_path)?;
+        #[cfg(feature = "gpu-glow")]
+        let renderer = GlowVideoRenderer::for_context(ctx);
+        Self::open(
+            ctx,
+            input_path,
+            #[cfg(feature = "gpu-glow")]
+            renderer.as_ref(),
+        )
+    }
+
+    #[cfg(feature = "gpu-glow")]
+    /// Create a player with opt-in GPU video on the host's current Glow backend.
+    pub fn new_glow(
+        ctx: &egui::Context,
+        input_path: &String,
+        renderer: &GlowVideoRenderer,
+    ) -> Result<Self> {
+        Self::open(ctx, input_path, Some(renderer))
+    }
+
+    fn open(
+        ctx: &egui::Context,
+        input_path: &String,
+        #[cfg(feature = "gpu-glow")] renderer: Option<&GlowVideoRenderer>,
+    ) -> Result<Self> {
+        #[cfg(feature = "diagnostics")]
+        let started = Instant::now();
+        #[cfg(feature = "diagnostics")]
+        let trace = PlaybackTrace::new();
+        let input_context = input(input_path)?;
         let video_stream = input_context
             .streams()
             .best(Type::Video)
             .ok_or(ffmpeg::Error::StreamNotFound)?;
         let video_stream_index = video_stream.index();
+        #[cfg(feature = "diagnostics")]
+        let time_base = video_stream.time_base();
+        #[cfg(feature = "diagnostics")]
+        let first_timestamp =
+            Some(video_stream.start_time()).filter(|ts| *ts != ffmpeg::ffi::AV_NOPTS_VALUE);
         let max_audio_volume = 1.;
 
         let audio_volume = Cache::new(max_audio_volume / 2.);
@@ -658,16 +1070,16 @@ impl Player {
         let video_context =
             ffmpeg::codec::context::Context::from_parameters(video_stream.parameters())?;
         let video_decoder = video_context.decoder().video()?;
+        #[cfg(feature = "diagnostics")]
+        let opened = started.elapsed();
         let framerate = (video_stream.avg_frame_rate().numerator() as f64)
             / video_stream.avg_frame_rate().denominator() as f64;
 
-        let aspect = video_decoder.aspect_ratio();
-        let width = video_decoder.width();
-        let height = if aspect.numerator() > 0 {
-            (video_decoder.height() * aspect.denominator() as u32) / aspect.numerator() as u32
-        } else {
-            video_decoder.height()
-        };
+        let (width, height) = display_size(
+            video_decoder.width(),
+            video_decoder.height(),
+            video_decoder.aspect_ratio(),
+        );
 
         let duration_ms = timestamp_to_millisec(input_context.duration(), AV_TIME_BASE_RATIONAL); // in sec
         let stream_decoder = VideoStreamer {
@@ -678,6 +1090,12 @@ impl Player {
             input_context,
             player_state: player_state.clone(),
             output_size: (width, height),
+            #[cfg(feature = "diagnostics")]
+            time_base,
+            #[cfg(feature = "diagnostics")]
+            first_timestamp,
+            seek_resume: None,
+            reported_output_error: false,
         };
         let texture_options = TextureOptions::LINEAR;
         let texture_handle = ctx.load_texture("vidstream", ColorImage::example(), texture_options);
@@ -687,12 +1105,19 @@ impl Player {
             video_streamer: Arc::new(Mutex::new(stream_decoder)),
             texture_options,
             framerate,
+            _stop_on_drop: StopOnDrop(player_state.clone()),
             frame_timer: Timer::new(),
             audio_timer: Timer::new(),
             preseek_player_state: None,
             frame_thread: None,
             audio_thread: None,
             texture_handle,
+            #[cfg(feature = "gpu-glow")]
+            glow: renderer.map(GlowPresentation::new),
+            #[cfg(feature = "diagnostics")]
+            benchmark: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "diagnostics")]
+            trace,
             player_state,
             video_elapsed_ms,
             audio_elapsed_ms,
@@ -708,32 +1133,110 @@ impl Player {
             temp_file: None,
         };
 
-        loop {
-            if let Ok(_texture_handle) = streamer.try_set_texture_handle() {
-                break;
-            }
+        streamer.prime()?;
+        #[cfg(feature = "diagnostics")]
+        if streamer.trace.enabled() {
+            let mode = if streamer.uses_gpu() {
+                "glow-gpu"
+            } else {
+                "cpu"
+            };
+            streamer.trace.log(format_args!("loaded: mode={mode} display={width}x{height} nominal_fps={framerate:.2} open_probe_decoder_ms={:.2} load_wall_ms={:.2}", ms(opened), ms(started.elapsed())));
         }
-
         Ok(streamer)
     }
 
-    fn try_set_texture_handle(&mut self) -> Result<TextureHandle> {
-        match self
-            .video_streamer
-            .lock()
-            .recieve_next_packet_until_frame()
-            // .and_then(|mut s| Ok(s.))
-        {
-            Ok(first_frame) => {
-                let texture_handle =
-                    self.ctx_ref
-                        .load_texture("vidstream", first_frame, self.texture_options);
-                let texture_handle_clone = texture_handle.clone();
-                self.texture_handle = texture_handle;
-                Ok(texture_handle_clone)
+    fn prime(&mut self) -> Result<()> {
+        let mut decoder = self.video_streamer.lock();
+        #[cfg(feature = "diagnostics")]
+        let started = Instant::now();
+        let frame = decoder.next_decoded_frame()?;
+        #[cfg(feature = "diagnostics")]
+        let decoded_at = Instant::now();
+        #[cfg(feature = "diagnostics")]
+        let _ = decoder.media_timestamp(&frame);
+        let output_size = cpu_texture_extent(&self.ctx_ref, decoder.output_size)?;
+        #[cfg(feature = "gpu-glow")]
+        let (frame, output_size) = if let Some(glow) = &self.glow {
+            let mut state = glow.handoff.lock();
+            match video_frame::YuvFrame::new(frame, state.max_texture_size) {
+                Ok(valid) => {
+                    // Stopped/cache entries need only a poster, not three full-size textures.
+                    (valid.into_video(), fit_texture_side(output_size, 360))
+                }
+                Err((frame, reason)) => {
+                    state.disable(&reason);
+                    (frame, fit_texture_side(output_size, state.max_texture_size))
+                }
             }
-            Err(e) => Err(e),
+        } else {
+            (frame, output_size)
+        };
+        let image = convert_cpu(&frame, output_size)?;
+        self.texture_handle.set(image, self.texture_options);
+        #[cfg(feature = "diagnostics")]
+        self.trace.log(format_args!(
+            "poster primed: first_decode_ms={:.2} poster_prepare_ms={:.2}",
+            ms(decoded_at - started),
+            ms(decoded_at.elapsed())
+        ));
+        Ok(())
+    }
+}
+
+struct StopOnDrop(Cache<PlayerState>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.set(PlayerState::Stopped);
+    }
+}
+
+fn process_stream_state<S: Streamer + ?Sized, T>(
+    stream: &mut S,
+    duration_ms: i64,
+    seek_preview: bool,
+    pull: impl FnOnce(&mut S) -> Result<T>,
+    apply: impl FnOnce(&mut S, T),
+) {
+    match stream.player_state().get() {
+        PlayerState::Playing => (),
+        PlayerState::Seeking(seek_frac) => {
+            let target_ms = (seek_frac as f64 * duration_ms as f64) as i64;
+            let seeking_forward = target_ms > stream.elapsed_ms().get();
+            let target_ts = millisec_to_timestamp(target_ms, rescale::TIME_BASE);
+            if let Err(error) = stream.input_context().seek(target_ts, ..target_ts) {
+                dbg!(error);
+                return;
+            }
+            // The demuxer seek does not flush already-buffered decoder output.
+            stream.decoder().flush();
+            if seek_frac >= 0.99 {
+                stream.player_state().set(PlayerState::EndOfFile);
+                return;
+            }
+            if seek_frac > 0.0 && !seeking_forward {
+                while stream.elapsed_ms().get() > target_ms {
+                    stream.drop_frames();
+                    if stream.player_state().get() == PlayerState::EndOfFile {
+                        return;
+                    }
+                }
+            }
+            while seek_frac > 0.0 && stream.elapsed_ms().get() < target_ms {
+                stream.drop_frames();
+                if stream.player_state().get() == PlayerState::EndOfFile {
+                    return;
+                }
+            }
+            if !seek_preview {
+                return;
+            }
         }
+        _ => return,
+    }
+    if let Ok(frame) = pull(stream) {
+        apply(stream, frame);
     }
 }
 
@@ -750,49 +1253,13 @@ pub trait Streamer {
         seek_preview: bool,
         apply_processed_frame: impl FnOnce(Self::ProcessedFrame),
     ) {
-        let player_state = self.player_state().get();
-        if player_state == PlayerState::Playing {
-            match self.recieve_next_packet_until_frame() {
-                Ok(frame) => {
-                    apply_processed_frame(frame);
-                }
-                Err(_e) => {}
-            }
-        } else if let PlayerState::Seeking(seek_frac) = player_state {
-            let target_ms = (seek_frac as f64 * duration_ms as f64) as i64;
-            let seeking_forward = target_ms > self.elapsed_ms().get();
-            let target_ts = millisec_to_timestamp(target_ms, rescale::TIME_BASE);
-            if let Err(e) = self.input_context().seek(target_ts, ..target_ts) {
-                dbg!(e);
-            } else {
-                if seek_frac >= 0.99 {
-                    // prevent inifinite loop near end of stream
-                    self.player_state().set(PlayerState::EndOfFile)
-                } else if seek_frac > 0. {
-                    // this drop frame loop lets us refresh until current_ts is accurate
-                    if !seeking_forward {
-                        while (self.elapsed_ms().get() as f64 / duration_ms as f64)
-                            > seek_frac as f64
-                        {
-                            self.drop_frames();
-                        }
-                    }
-
-                    // this drop frame loop drops frames until we are at desired
-                    while (self.elapsed_ms().get() as f64 / duration_ms as f64) < seek_frac as f64 {
-                        self.drop_frames();
-                    }
-
-                    // frame preview
-                    if seek_preview {
-                        match self.recieve_next_packet_until_frame() {
-                            Ok(frame) => apply_processed_frame(frame),
-                            _ => (),
-                        }
-                    }
-                }
-            };
-        }
+        process_stream_state(
+            self,
+            duration_ms,
+            seek_preview,
+            Self::recieve_next_packet_until_frame,
+            |_, frame| apply_processed_frame(frame),
+        );
     }
 
     /// The stream index.
@@ -870,6 +1337,164 @@ pub trait Streamer {
     }
 }
 
+fn display_size(width: u32, height: u32, aspect: Rational) -> (u32, u32) {
+    if aspect.numerator() > 0 && aspect.denominator() > 0 {
+        let scaled = height as u64 * aspect.denominator() as u64 / aspect.numerator() as u64;
+        (width, scaled.clamp(1, i32::MAX as u64) as u32)
+    } else {
+        (width, height)
+    }
+}
+
+fn fit_texture_side((width, height): (u32, u32), limit: u32) -> (u32, u32) {
+    let side = width.max(height);
+    if side <= limit {
+        (width, height)
+    } else {
+        let fit = |extent| ((extent as u64 * limit as u64) / side as u64).max(1) as u32;
+        (fit(width), fit(height))
+    }
+}
+
+fn cpu_texture_extent(ctx: &egui::Context, size: (u32, u32)) -> Result<(u32, u32)> {
+    // Before the first input pass, this is egui's conservative default. Once the backend
+    // supplies the real limit, retain full-size RGB frames where supported.
+    let limit = ctx.input(|i| i.max_texture_side).min(i32::MAX as usize) as u32;
+    anyhow::ensure!(
+        limit > 0 && size.0 > 0 && size.1 > 0,
+        "invalid video texture dimensions or limit"
+    );
+    Ok(fit_texture_side(size, limit))
+}
+
+fn convert_cpu(frame: &Video, (width, height): (u32, u32)) -> Result<ColorImage> {
+    let mut rgb_frame = Video::empty();
+    // FFmpeg 9 scaling contexts cannot cross threads.
+    software::scaling::Context::get(
+        frame.format(),
+        frame.width(),
+        frame.height(),
+        Pixel::RGB24,
+        width,
+        height,
+        software::scaling::flag::Flags::BILINEAR,
+    )?
+    .run(frame, &mut rgb_frame)?;
+    Ok(video_frame_to_image(rgb_frame))
+}
+
+impl VideoStreamer {
+    fn next_decoded_frame(&mut self) -> Result<Video> {
+        loop {
+            match self.decode_frame() {
+                Err(e)
+                    if e.downcast_ref::<ffmpeg::Error>()
+                        == Some(&ffmpeg::Error::Other {
+                            errno: ffmpeg::error::EAGAIN,
+                        }) =>
+                {
+                    self.recieve_next_packet()?
+                }
+                result => return result,
+            }
+        }
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn media_timestamp(&mut self, frame: &Video) -> Option<i64> {
+        let timestamp = frame.timestamp().or_else(|| frame.pts())?;
+        let start = *self.first_timestamp.get_or_insert(timestamp);
+        Some(timestamp_to_millisec(
+            timestamp.saturating_sub(start),
+            self.time_base,
+        ))
+    }
+
+    fn publish_cpu(
+        &mut self,
+        frame: Video,
+        texture: &mut TextureHandle,
+        options: TextureOptions,
+        ctx: &egui::Context,
+    ) {
+        let result =
+            cpu_texture_extent(ctx, self.output_size).and_then(|size| convert_cpu(&frame, size));
+        match result {
+            Ok(image) => texture.set(image, options),
+            Err(error) if !self.reported_output_error => {
+                eprintln!("CPU video frame could not be displayed: {error:#}");
+                self.reported_output_error = true;
+            }
+            _ => (),
+        }
+    }
+
+    #[cfg(feature = "gpu-glow")]
+    fn publish_glow(
+        &mut self,
+        handoff: &Mutex<Handoff>,
+        frame: Video,
+        #[cfg(feature = "diagnostics")] media_ms: Option<i64>,
+        #[cfg(feature = "diagnostics")] bench: &BenchState,
+        #[cfg(feature = "diagnostics")] trace: &PlaybackTrace,
+    ) -> Option<Video> {
+        let max_texture_size = {
+            let handoff = handoff.lock();
+            if !handoff.enabled() {
+                return Some(frame);
+            }
+            handoff.max_texture_size
+        };
+        let mut aspect = frame.aspect_ratio();
+        if aspect.numerator() <= 0 || aspect.denominator() <= 0 {
+            aspect = self.video_decoder.aspect_ratio();
+        }
+        let extent = display_size(frame.width(), frame.height(), aspect);
+        match video_frame::YuvFrame::new(frame, max_texture_size) {
+            Ok(frame) => {
+                let _previous = {
+                    let mut handoff = handoff.lock();
+                    if !handoff.enabled() {
+                        return Some(frame.into_video());
+                    }
+                    handoff.publish(
+                        frame,
+                        #[cfg(feature = "diagnostics")]
+                        media_ms,
+                        extent,
+                    )
+                };
+                #[cfg(feature = "diagnostics")]
+                if let Some(previous) = _previous {
+                    if let Some(bench) = bench.lock().as_mut() {
+                        bench.overwritten(previous);
+                    }
+                    trace.replaced(previous);
+                }
+                None
+            }
+            Err((frame, reason)) => {
+                handoff.lock().disable(&reason);
+                Some(frame)
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-glow")]
+    fn apply_glow_failure(
+        &mut self,
+        handoff: &Mutex<Handoff>,
+        texture: &mut TextureHandle,
+        options: TextureOptions,
+        ctx: &egui::Context,
+    ) {
+        let failed = handoff.lock().take_failed();
+        if let Some(frame) = failed {
+            self.publish_cpu(frame, texture, options, ctx);
+        }
+    }
+}
+
 impl Streamer for VideoStreamer {
     type Frame = Video;
     type ProcessedFrame = ColorImage;
@@ -894,21 +1519,7 @@ impl Streamer for VideoStreamer {
         Ok(decoded_frame)
     }
     fn process_frame(&mut self, frame: Self::Frame) -> Result<Self::ProcessedFrame> {
-        let mut rgb_frame = Video::empty();
-        // The scaling context is not Send; create and use it on the frame-processing thread.
-        software::scaling::Context::get(
-            frame.format(),
-            frame.width(),
-            frame.height(),
-            Pixel::RGB24,
-            self.output_size.0,
-            self.output_size.1,
-            software::scaling::flag::Flags::BILINEAR,
-        )?
-        .run(&frame, &mut rgb_frame)?;
-
-        let image = video_frame_to_image(rgb_frame);
-        Ok(image)
+        convert_cpu(&frame, self.output_size)
     }
 }
 
@@ -944,7 +1555,12 @@ impl Streamer for AudioStreamer {
             resampled_frame.plane(0)
         };
         while self.audio_sample_producer.free_len() < audio_samples.len() {
-            // std::thread::sleep(std::time::Duration::from_millis(10));
+            if !matches!(
+                self.player_state.get_true(),
+                PlayerState::Playing | PlayerState::Seeking(_)
+            ) {
+                return Ok(());
+            }
         }
         self.audio_sample_producer.push_slice(audio_samples);
         Ok(())
@@ -1055,6 +1671,128 @@ fn video_frame_to_image(frame: Video) -> ColorImage {
         )
     }
     ColorImage { size, pixels }
+}
+
+#[cfg(test)]
+#[test]
+fn nominal_frame_period_preserves_fractional_milliseconds() {
+    for fps in [24.0, 60.0] {
+        let second = nominal_frame_period(fps) * fps as u32;
+        assert!((second.as_secs_f64() - 1.0).abs() < 0.000_001);
+    }
+    assert_eq!(
+        nominal_frame_period(0.0),
+        std::time::Duration::from_millis(33)
+    );
+}
+
+#[cfg(all(test, feature = "from_bytes"))]
+mod control_tests {
+    use super::*;
+    use egui::{pos2, Event, Modifiers, PointerButton, Pos2, RawInput};
+
+    fn player(ctx: &egui::Context) -> Player {
+        ffmpeg::init().unwrap();
+        let mut clip = b"YUV4MPEG2 W160 H120 F1:1 Ip A1:1 C420jpeg\n".to_vec();
+        for _ in 0..4 {
+            clip.extend(b"FRAME\n");
+            clip.resize(clip.len() + 160 * 120 * 3 / 2, 128);
+        }
+        let mut player = Player::new_from_bytes(ctx, &clip).unwrap();
+        // The test drives UI events, not decode timing. Keep the first worker tick
+        // well outside the input sequence so seek requests can be inspected directly.
+        player.framerate = 0.1;
+        player
+    }
+
+    fn frame(ctx: &egui::Context, player: &mut Player, time: f64, events: Vec<Event>) -> Rect {
+        let mut video = Rect::NOTHING;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 240.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                video = player.ui(ui, [160.0, 120.0]).rect;
+            });
+        });
+        video
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn click(ctx: &egui::Context, player: &mut Player, pos: Pos2, time: f64) {
+        frame(ctx, player, time, vec![Event::PointerMoved(pos)]);
+        frame(ctx, player, time + 0.01, vec![button(pos, true)]);
+        frame(ctx, player, time + 0.02, vec![button(pos, false)]);
+    }
+
+    #[test]
+    fn picture_click_toggles_playback_even_with_timeline_visible() {
+        let ctx = egui::Context::default();
+        let mut player = player(&ctx);
+        let center = frame(&ctx, &mut player, 0.0, vec![]).center();
+
+        click(&ctx, &mut player, center, 0.25);
+        assert_eq!(player.player_state.get_updated(), PlayerState::Playing);
+        click(&ctx, &mut player, center, 0.75);
+        assert_eq!(player.player_state.get_updated(), PlayerState::Paused);
+        click(&ctx, &mut player, center, 1.25);
+        assert_eq!(player.player_state.get_updated(), PlayerState::Playing);
+    }
+
+    #[test]
+    fn play_pause_icon_uses_its_own_hit_target() {
+        let ctx = egui::Context::default();
+        let mut player = player(&ctx);
+        let video = frame(&ctx, &mut player, 0.0, vec![]);
+        let icon = pos2(video.left() + 17.0, video.bottom() - 35.0);
+
+        click(&ctx, &mut player, icon, 0.25);
+        assert_eq!(player.player_state.get_updated(), PlayerState::Playing);
+        click(&ctx, &mut player, icon, 0.75);
+        assert_eq!(player.player_state.get_updated(), PlayerState::Paused);
+    }
+
+    #[test]
+    fn dragging_the_picture_over_the_timeline_does_not_seek() {
+        let ctx = egui::Context::default();
+        let mut player = player(&ctx);
+        let video = frame(&ctx, &mut player, 0.0, vec![]);
+        let center = video.center();
+        let timeline = pos2(center.x, video.bottom() - 19.0);
+
+        frame(&ctx, &mut player, 0.25, vec![Event::PointerMoved(center)]);
+        frame(&ctx, &mut player, 0.26, vec![button(center, true)]);
+        frame(&ctx, &mut player, 0.27, vec![Event::PointerMoved(timeline)]);
+        frame(&ctx, &mut player, 0.28, vec![button(timeline, false)]);
+        assert_eq!(player.player_state.get_updated(), PlayerState::Stopped);
+    }
+
+    #[test]
+    fn timeline_click_queues_seek_without_toggling_paused_playback() {
+        let ctx = egui::Context::default();
+        let mut player = player(&ctx);
+        player.pause();
+        let video = frame(&ctx, &mut player, 0.0, vec![]);
+        let timeline = pos2(video.center().x, video.bottom() - 19.0);
+
+        click(&ctx, &mut player, timeline, 0.25);
+        assert_eq!(player.player_state.get_updated(), PlayerState::Seeking(0.5));
+        assert_eq!(
+            player.video_streamer.lock().seek_resume,
+            Some((0.5, PlayerState::Paused))
+        );
+    }
 }
 
 // pub fn init() {
