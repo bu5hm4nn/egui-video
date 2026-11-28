@@ -154,8 +154,8 @@ impl crate::overlay::Controls for Player {
 #[cfg(all(test, feature = "from_bytes"))]
 mod control_tests {
     use super::*;
+    use crate::ffmpeg_next as ffmpeg;
     use egui::{pos2, Event, Modifiers, PointerButton, Pos2, RawInput};
-    use ffmpeg_next as ffmpeg;
 
     fn player(ctx: &egui::Context) -> Player {
         ffmpeg::init().unwrap();

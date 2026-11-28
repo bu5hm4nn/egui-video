@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export CARGO_TARGET_DIR="$PWD/target"
 target=aarch64-apple-darwin
-features=metal-import
+features=auto,wgpu
 bundle="$CARGO_TARGET_DIR/$target/package/File Player.app"
 binary="$CARGO_TARGET_DIR/$target/release/file-player"
 

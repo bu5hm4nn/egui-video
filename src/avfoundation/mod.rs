@@ -325,6 +325,11 @@ impl AvFoundationPlayer {
         self.display.aspect_ratio()
     }
 
+    /// Intrinsic display dimensions in pixels, after orientation and aperture correction.
+    pub fn dimensions(&self) -> Option<[u32; 2]> {
+        self.display.dimensions()
+    }
+
     /// AVPlayer volume (0–1), independent of mute.
     pub fn volume(&self) -> f32 {
         self.volume

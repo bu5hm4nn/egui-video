@@ -107,6 +107,10 @@ impl VideoDisplay {
         self.geometry.as_ref().map(frame::Geometry::aspect)
     }
 
+    pub(super) fn dimensions(&self) -> Option<[u32; 2]> {
+        self.geometry.as_ref().map(frame::Geometry::dimensions)
+    }
+
     pub(super) fn mesh(&self, rect: Rect) -> Option<Mesh> {
         let id = self.texture.as_ref().map(TextureHandle::id);
         let id = id.or_else(|| self.imported.as_ref().map(|texture| texture.id()));

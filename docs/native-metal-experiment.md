@@ -1,6 +1,6 @@
 # Apple Silicon file-player: AVFoundation BGRA → Metal → wgpu
 
-On `aarch64-apple-darwin`, `file-player` with `avfoundation,wgpu` tries Metal import by default when wgpu is selected. `--video-texture=metal-import` explicitly selects it. `metal-import` is shorthand for those features. Normal playback retains automatic CPU fallback, and `--video-texture=cpu` forces CPU textures. Glow still uses CPU textures for native video; other operating systems and Intel Macs do not enable this importer. This integration is for `file-player` only: `egui-video` hosts still own renderer integration via the unstable frame import hook included in `avfoundation`. Without an installed importer, playback uses CPU textures. The egui pin and the example's default FFmpeg + Glow build are unchanged.
+On `aarch64-apple-darwin`, `file-player` with `avfoundation,wgpu` tries Metal import by default when wgpu is selected. `--video-texture=metal-import` explicitly selects it. `metal-import` is shorthand for those features. Normal playback retains automatic CPU fallback, and `--video-texture=cpu` forces CPU textures. Glow still uses CPU textures for native video; other operating systems and Intel Macs do not enable this importer. The importer is now shared by `file-player` and other [eframe hosts using `VideoContext`](embedded-video.md). Without a compatible renderer, playback uses CPU textures. The egui pin is unchanged.
 
 ```sh
 cargo build --release -p file-player --bin file-player --no-default-features \
@@ -105,7 +105,7 @@ This opens a muted test window without screen capture. On the M1 Max, four pause
 
 ### Reported device loss
 
-The experimental file-player importer observes its own wgpu device's loss callback, requests a UI pass, and refuses further imports after loss is reported. Native playback treats that as a terminal error, including while paused; CPU textures cannot recover a lost renderer. Retirement does not register new fences on a device known lost, and unconfirmed mappings are retained at shutdown rather than returned to AVFoundation. This does not recreate the device or recover the eframe window.
+The original file-player experiment installed a wgpu device-loss callback; the shared importer does not modify the host's callback. Renderer loss is the host's responsibility. CPU textures cannot recover a lost renderer, and unconfirmed mappings are retained at shutdown rather than returned to AVFoundation.
 
 The isolated Metal device test received the real wgpu `Destroyed` callback after explicitly destroying its test-owned device. Separately, the muted AVPlayer smoke test injected a renderer error during pause and verified one-shot failure and session/picture teardown. Neither test forces unexpected device loss in a live eframe window or proves presentation recovery.
 

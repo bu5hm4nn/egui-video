@@ -4,8 +4,8 @@ use crate::ffmpeg::{
 };
 #[cfg(feature = "diagnostics")]
 use crate::ffmpeg::{playback_trace::PlaybackTrace, BenchState};
+use crate::ffmpeg_next::frame::Video;
 use egui::{Painter, Rect};
-use ffmpeg_next::frame::Video;
 use parking_lot::Mutex;
 use std::sync::Arc;
 #[cfg(feature = "diagnostics")]
@@ -244,7 +244,7 @@ impl GlowPresentation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ffmpeg_next::format::Pixel;
+    use crate::ffmpeg_next::format::Pixel;
 
     fn frame() -> YuvFrame {
         let mut frame = Video::new(Pixel::YUV420P, 8, 8);

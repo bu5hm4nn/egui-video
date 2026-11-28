@@ -52,6 +52,13 @@ impl Geometry {
         self.size.x / self.size.y
     }
 
+    pub(super) fn dimensions(&self) -> [u32; 2] {
+        [
+            self.size.x.round().max(1.0) as u32,
+            self.size.y.round().max(1.0) as u32,
+        ]
+    }
+
     pub(super) fn mesh(&self, rect: Rect, texture: TextureId) -> Mesh {
         let scale = (rect.width() / self.size.x).min(rect.height() / self.size.y);
         let fit = Rect::from_center_size(rect.center(), self.size * scale);

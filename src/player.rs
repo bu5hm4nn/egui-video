@@ -17,7 +17,17 @@ pub trait VideoPlayer {
     fn seek(&mut self, seconds: f64) -> bool;
 }
 
-#[cfg(feature = "ffmpeg-linked")]
+#[cfg(any(
+    feature = "ffmpeg-linked",
+    all(
+        feature = "auto",
+        any(
+            target_os = "linux",
+            target_os = "windows",
+            all(target_os = "macos", target_arch = "x86_64")
+        )
+    )
+))]
 impl VideoPlayer for crate::Player {
     fn ui(&mut self, ui: &mut egui::Ui, size: [f32; 2]) -> egui::Response {
         Self::ui(self, ui, size)

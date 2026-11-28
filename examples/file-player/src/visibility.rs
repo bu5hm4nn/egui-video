@@ -1,7 +1,7 @@
 //! Observe native visibility even when a minimized window receives no egui pass.
 
 use eframe::egui;
-use egui_video::AvFoundationPlayer;
+use egui_video::VideoPlayer;
 use objc2::{define_class, rc::Retained, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::NSView;
 use objc2_app_kit::{
@@ -17,7 +17,7 @@ use std::{
 
 struct Visibility {
     window: Retained<NSWindow>,
-    player: Rc<RefCell<Option<AvFoundationPlayer>>>,
+    stop_player: Box<dyn Fn() -> bool>,
     ctx: egui::Context,
     stop_pending: Cell<bool>,
     #[cfg(all(feature = "avfoundation", feature = "wgpu", feature = "screen-e2e"))]
@@ -40,11 +40,7 @@ define_class!(
             }
             if !self.visible() {
                 let visibility = self.ivars();
-                if let Ok(mut player) = visibility.player.try_borrow_mut() {
-                    if let Some(player) = player.as_mut() {
-                        player.stop();
-                    }
-                } else {
+                if !(visibility.stop_player)() {
                     // A synchronous notification during update must not reborrow the player.
                     visibility.stop_pending.set(true);
                 }
@@ -69,9 +65,9 @@ impl VideoWindowObserver {
 pub(super) struct WindowVisibility(Retained<VideoWindowObserver>);
 
 impl WindowVisibility {
-    pub(super) fn new(
+    pub(super) fn new<P: VideoPlayer + 'static>(
         cc: &eframe::CreationContext<'_>,
-        player: Rc<RefCell<Option<AvFoundationPlayer>>>,
+        player: Rc<RefCell<Option<P>>>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let RawWindowHandle::AppKit(handle) = cc.window_handle()?.as_raw() else {
             return Err("Expected an AppKit window".into());
@@ -85,15 +81,23 @@ impl WindowVisibility {
         Ok(Self::observe(window, player, cc.egui_ctx.clone(), mtm))
     }
 
-    pub(super) fn observe(
+    pub(super) fn observe<P: VideoPlayer + 'static>(
         window: Retained<NSWindow>,
-        player: Rc<RefCell<Option<AvFoundationPlayer>>>,
+        player: Rc<RefCell<Option<P>>>,
         ctx: egui::Context,
         mtm: MainThreadMarker,
     ) -> Self {
         let observer = mtm.alloc::<VideoWindowObserver>().set_ivars(Visibility {
             window,
-            player,
+            stop_player: Box::new(move || {
+                let Ok(mut player) = player.try_borrow_mut() else {
+                    return false;
+                };
+                if let Some(player) = player.as_mut() {
+                    player.stop();
+                }
+                true
+            }),
             ctx,
             stop_pending: Cell::new(false),
             #[cfg(all(feature = "avfoundation", feature = "wgpu", feature = "screen-e2e"))]
@@ -135,9 +139,10 @@ impl WindowVisibility {
     pub(super) fn can_paint(&self) -> bool {
         let visible = self.0.visible();
         if self.0.ivars().stop_pending.replace(false) || !visible {
-            if let Some(player) = self.0.ivars().player.borrow_mut().as_mut() {
-                player.stop();
-            }
+            self.0
+                .ivars()
+                .stop_pending
+                .set(!(self.0.ivars().stop_player)());
         }
         visible
     }

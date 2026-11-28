@@ -18,6 +18,7 @@ For the FFmpeg backend, video decoding runs on the CPU. Its default renderer con
 
 | Feature | Purpose |
 |---|---|
+| `auto` | [Backend-neutral eframe integration](docs/embedded-video.md) with target-specific playback |
 | `avfoundation` | System playback on Apple Silicon macOS |
 | `ffmpeg-linked` | Build-time-linked FFmpeg playback |
 | `glow-yuv` | FFmpeg YUV upload and conversion on Glow |
@@ -63,14 +64,14 @@ For explicit per-player opt-in instead, use `GlowVideoRenderer::new` with `Playe
 
 ### Example and benchmark
 
-`file-player` defaults to FFmpeg + Glow. To select a different backend or renderer without pulling in the defaults, specify both Cargo features. For example, on Apple Silicon macOS:
+`file-player` defaults to `auto,glow`; the Apple Silicon release bundle uses `auto,wgpu`. Explicit FFmpeg builds retain the FFmpeg CLI and benchmarks. Use `--no-default-features` to select only the backend and renderer you want. For example, on Apple Silicon macOS:
 
 ```sh
 cargo run -p file-player --no-default-features --features avfoundation,glow -- /path/to/video.mp4
 cargo run -p file-player --no-default-features --features metal-import -- /path/to/video.mp4
 ```
 
-`ffmpeg-linked,wgpu` uses FFmpeg with ordinary egui textures. `--video-texture` selects how the picture reaches egui, not the renderer. The FFmpeg player's `--video-texture glow-yuv` and `--bench` require Glow. If both playback backends are enabled, Apple Silicon macOS selects AVFoundation; if both renderers are enabled, Glow is selected. AVFoundation on wgpu tries Metal import and falls back to AVFoundation CPU textures; use `--video-texture=cpu` to force that path. The FFmpeg CLI still accepts `--renderer cpu|gpu`. Use `--no-default-features` to exclude FFmpeg and SDL2 from an AVFoundation build. The separate [screen-capture test player](tests/video03/README.md) uses the same build features.
+`ffmpeg-linked,wgpu` uses FFmpeg with ordinary egui textures. `--video-texture` selects how the picture reaches egui, not the renderer. The FFmpeg player's `--video-texture glow-yuv` and `--bench` require Glow. The example's explicit `ffmpeg-linked` feature overrides `auto`; if both example renderer features are enabled, the example selects Glow. AVFoundation on wgpu tries Metal import and falls back to AVFoundation CPU textures; use `--video-texture=cpu` to force that path. The FFmpeg CLI still accepts `--renderer cpu|gpu`. Use `--no-default-features` to exclude FFmpeg and SDL2 from an AVFoundation build. The separate [screen-capture test player](tests/video03/README.md) uses the same build features.
 
 ```sh
 cargo build --release -p file-player --no-default-features --features ffmpeg-linked,glow

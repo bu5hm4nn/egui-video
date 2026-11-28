@@ -1,8 +1,11 @@
 //! SDL2 device and mixer used only by the FFmpeg backend.
 
 use super::{ffmpeg, Cache};
+use crate::sdl2::{
+    self,
+    audio::{self, AudioCallback, AudioFormat, AudioSpecDesired},
+};
 use parking_lot::Mutex;
-use sdl2::audio::{self, AudioCallback, AudioFormat, AudioSpecDesired};
 use std::sync::{Arc, Weak};
 
 /// The playback device. Needs to be initialized (and kept alive!) for use by a [`Player`].

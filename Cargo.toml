@@ -18,7 +18,14 @@ authors = ["n00kii", "bu5hm4nn"]
 
 [features]
 default = []
-ffmpeg-linked = ["dep:ffmpeg-next", "dep:sdl2", "dep:anyhow", "dep:timer", "dep:chrono", "dep:ringbuf", "dep:parking_lot", "dep:itertools"]
+# Target tables decide which native dependencies an automatic build can activate.
+auto = ["metal-import", "dep:egui-video-ffmpeg-desktop", "ffmpeg-support"]
+ffmpeg-linked = ["dep:ffmpeg-next", "dep:sdl2", "dep:egui-video-ffmpeg-desktop", "ffmpeg-support"]
+ffmpeg-support = ["dep:anyhow", "dep:timer", "dep:chrono", "dep:ringbuf", "dep:parking_lot", "dep:itertools"]
+video-context = ["dep:eframe", "from_bytes"]
+metal-import = ["avfoundation", "video-context", "dep:metal", "dep:objc2-io-surface", "dep:objc2-metal", "objc2-core-video/CVMetalTexture", "objc2-core-video/CVMetalTextureCache", "objc2-core-video/CVPixelBufferIOSurface", "objc2-core-video/objc2-io-surface", "objc2-core-video/objc2-metal"]
+# Internal integration-test hooks for the example screen suite.
+metal-import-test = []
 from_bytes = ["dep:tempfile"]
 glow-yuv = ["ffmpeg-linked", "dep:egui_glow"]
 # Instrument FFmpeg when selected, without enabling a playback backend.
@@ -39,8 +46,7 @@ sdl2 = { version = "0.39", features = [ "bundled" ] }
 [dependencies]
 egui = { workspace = true }
 egui_glow = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", default-features = false, optional = true }
-ffmpeg-next = { workspace = true, optional = true }
-sdl2 = { workspace = true, optional = true }
+eframe = { workspace = true, optional = true }
 anyhow = { version = "1.0.66", optional = true }
 timer = { version = "0.2.0", optional = true }
 chrono = { version = "0.4.22", optional = true }
@@ -49,8 +55,21 @@ ringbuf = { version = "0.3.1", optional = true }
 parking_lot = { version = "0.12.1", optional = true }
 itertools = { version = "0.10.5", optional = true }
 
-# Intel is deliberately not enabled until tested on real Intel hardware.
+# Targets outside the automatic FFmpeg selection require explicit opt-in.
+[target.'cfg(not(any(target_os = "linux", target_os = "windows", all(target_os = "macos", target_arch = "x86_64"))))'.dependencies.ffmpeg-next]
+workspace = true
+optional = true
+[target.'cfg(not(any(target_os = "linux", target_os = "windows", all(target_os = "macos", target_arch = "x86_64"))))'.dependencies.sdl2]
+workspace = true
+optional = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows", all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+# A shim avoids Cargo's restriction on activating the same package under two names.
+egui-video-ffmpeg-desktop = { path = "crates/ffmpeg-desktop", optional = true, features = ["linked"] }
+
+# AVFoundation is deliberately not enabled on Intel until tested on hardware.
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+eframe = { workspace = true, features = ["wgpu"], optional = true }
 block2 = { version = "0.6.2", optional = true }
 objc2 = { version = "0.6.5", optional = true }
 objc2-av-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "AVAsset", "AVAssetTrack", "AVAssetTrackSegment", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "block2", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
@@ -59,6 +78,10 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, optional = 
 objc2-core-media = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CMFormatDescription", "CMTime", "CMTimeRange", "objc2"] }
 objc2-core-video = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelFormatDescription", "CVReturn", "objc2", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSValue", "block2", "objc2-core-foundation"] }
+
+metal = { version = "=0.31.0", optional = true }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["objc2-core-foundation"], optional = true }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "objc2-io-surface"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }

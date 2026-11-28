@@ -14,46 +14,43 @@ pub(super) fn process_stream_state<S: Streamer + ?Sized, T>(
     seek_preview: bool,
     pull: impl FnOnce(&mut S) -> Result<T>,
     apply: impl FnOnce(&mut S, T),
-) {
+) -> Result<()> {
     match stream.player_state().get() {
         PlayerState::Playing => (),
         PlayerState::Seeking(seek_frac) => {
             let target_ms = (seek_frac as f64 * duration_ms as f64) as i64;
             let seeking_forward = target_ms > stream.elapsed_ms().get();
             let target_ts = millisec_to_timestamp(target_ms, rescale::TIME_BASE);
-            if let Err(error) = stream.input_context().seek(target_ts, ..target_ts) {
-                dbg!(error);
-                return;
-            }
+            stream.input_context().seek(target_ts, ..target_ts)?;
             // The demuxer seek does not flush already-buffered decoder output.
             stream.decoder().flush();
             if seek_frac >= 0.99 {
                 stream.player_state().set(PlayerState::EndOfFile);
-                return;
+                return Ok(());
             }
             if seek_frac > 0.0 && !seeking_forward {
                 while stream.elapsed_ms().get() > target_ms {
                     stream.drop_frames();
                     if stream.player_state().get() == PlayerState::EndOfFile {
-                        return;
+                        return Ok(());
                     }
                 }
             }
             while seek_frac > 0.0 && stream.elapsed_ms().get() < target_ms {
                 stream.drop_frames();
                 if stream.player_state().get() == PlayerState::EndOfFile {
-                    return;
+                    return Ok(());
                 }
             }
             if !seek_preview {
-                return;
+                return Ok(());
             }
         }
-        _ => return,
+        _ => return Ok(()),
     }
-    if let Ok(frame) = pull(stream) {
-        apply(stream, frame);
-    }
+    let frame = pull(stream)?;
+    apply(stream, frame);
+    Ok(())
 }
 
 /// Streams data.
@@ -69,7 +66,7 @@ pub trait Streamer {
         seek_preview: bool,
         apply_processed_frame: impl FnOnce(Self::ProcessedFrame),
     ) {
-        process_stream_state(
+        let _ = process_stream_state(
             self,
             duration_ms,
             seek_preview,
@@ -240,6 +237,7 @@ impl VideoStreamer {
             Err(error) if !self.reported_output_error => {
                 eprintln!("CPU video frame could not be displayed: {error:#}");
                 self.reported_output_error = true;
+                self.playback_error.get_or_insert_with(|| error.to_string());
             }
             _ => (),
         }

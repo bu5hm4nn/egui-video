@@ -1,8 +1,8 @@
-//! Apple Silicon file-player experiment. All CV objects and egui texture registrations
+//! Apple Silicon import into the host renderer. All CV objects and egui texture registrations
 //! stay on the eframe UI thread. wgpu completion callbacks carry only atomic flags.
 
+use crate::{NativeFrameImport, NativeFrameImporter, NativeFrameTexture};
 use eframe::egui_wgpu::{wgpu, RenderState};
-use egui_video::{NativeFrameImport, NativeFrameImporter, NativeFrameTexture};
 use metal::foreign_types::ForeignTypeRef;
 use objc2::rc::Retained;
 use objc2_core_foundation::CFRetained;
@@ -21,13 +21,13 @@ use std::{
 };
 
 // Includes the displayed frame, retired frames, and a replacement being prepared.
-pub(crate) const LEASE_LIMIT: usize = 4;
-const LOST_RENDERER: &str = "wgpu Metal device lost; video playback cannot continue";
+pub const LEASE_LIMIT: usize = 4;
 
+#[cfg(test)]
 fn watch_device_loss(device: &wgpu::Device, ctx: egui::Context) -> Arc<AtomicBool> {
     let lost = Arc::new(AtomicBool::new(false));
     let signal = lost.clone();
-    // file-player owns this device's loss callback; do not replace a host's callback.
+    // Only used with a dedicated test device, never with a host renderer.
     device.set_device_lost_callback(move |reason, message| {
         signal.store(true, Ordering::Release);
         eprintln!("native-video: Metal device lost ({reason:?}): {message}");
@@ -37,11 +37,11 @@ fn watch_device_loss(device: &wgpu::Device, ctx: egui::Context) -> Arc<AtomicBoo
 }
 
 #[derive(Clone)]
-pub(crate) struct MetalVideo(Rc<State>);
+pub struct MetalVideo(Rc<State>);
 
 struct State {
     render: RenderState,
-    lost: Arc<AtomicBool>,
+    ctx: egui::Context,
     device: metal::Device,
     cache: CFRetained<CVMetalTextureCache>,
     pending: RefCell<Vec<(egui::TextureId, Mapping)>>,
@@ -50,7 +50,7 @@ struct State {
     high_water: Cell<usize>,
     reasons: RefCell<BTreeMap<&'static str, u64>>,
     described: Cell<bool>,
-    #[cfg(feature = "screen-e2e")]
+    #[cfg(feature = "metal-import-test")]
     withhold_completion: Cell<bool>,
 }
 
@@ -112,6 +112,7 @@ impl Drop for Picture {
             .pending
             .borrow_mut()
             .push((self.id, self.mapping.take().unwrap()));
+        self.state.ctx.request_repaint();
     }
 }
 
@@ -136,11 +137,9 @@ impl State {
                 }
             }
             drop(pending);
-            if !self.lost.load(Ordering::Acquire) {
-                self.render.queue.on_submitted_work_done(move || {
-                    complete.store(true, Ordering::Release);
-                });
-            }
+            self.render.queue.on_submitted_work_done(move || {
+                complete.store(true, Ordering::Release);
+            });
         } else {
             drop(pending);
         }
@@ -148,7 +147,7 @@ impl State {
             return false;
         }
         let _ = self.render.device.poll(wgpu::Maintain::Poll);
-        #[cfg(feature = "screen-e2e")]
+        #[cfg(feature = "metal-import-test")]
         if self.withhold_completion.get() {
             return true;
         }
@@ -188,7 +187,7 @@ impl Drop for State {
 }
 
 impl MetalVideo {
-    pub(crate) fn new(render: Option<&RenderState>, ctx: &egui::Context) -> Result<Self, String> {
+    pub fn new(render: Option<&RenderState>, ctx: &egui::Context) -> Result<Self, String> {
         let render = render.ok_or("eframe renderer is not wgpu")?;
         // SAFETY: copy (+1 Objective-C retain) wgpu's actual MTLDevice while the HAL
         // borrow is valid; no raw destruction or wgpu API calls under as_hal's lock.
@@ -221,7 +220,7 @@ impl MetalVideo {
         );
         Ok(Self(Rc::new(State {
             render: render.clone(),
-            lost: watch_device_loss(&render.device, ctx.clone()),
+            ctx: ctx.clone(),
             device,
             cache,
             pending: RefCell::new(Vec::with_capacity(LEASE_LIMIT)),
@@ -230,33 +229,33 @@ impl MetalVideo {
             high_water: Cell::new(0),
             reasons: RefCell::new(BTreeMap::new()),
             described: Cell::new(false),
-            #[cfg(feature = "screen-e2e")]
+            #[cfg(feature = "metal-import-test")]
             withhold_completion: Cell::new(false),
         })))
     }
 
-    pub(crate) fn poll(&self, ctx: &egui::Context) {
+    pub fn poll(&self, ctx: &egui::Context) {
         if self.0.poll() {
             // Also drain after stop and during pause, when no new video frames arrive.
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
 
-    pub(crate) fn wake_for_retirement(&self, ctx: &egui::Context) {
+    pub fn wake_for_retirement(&self, ctx: &egui::Context) {
         if !self.0.pending.borrow().is_empty() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
 
-    #[cfg(feature = "screen-e2e")]
+    #[cfg(feature = "metal-import-test")]
     #[allow(dead_code)] // Only used by the separate E2E binary.
-    pub(crate) fn has_live_frames(&self) -> bool {
+    pub fn has_live_frames(&self) -> bool {
         self.0.live.get() != 0
     }
 
-    #[cfg(feature = "screen-e2e")]
+    #[cfg(feature = "metal-import-test")]
     #[allow(dead_code)] // Used by the screen E2E executable only.
-    pub(crate) fn lifecycle_counts(&self) -> (usize, usize, u64) {
+    pub fn lifecycle_counts(&self) -> (usize, usize, u64) {
         (
             self.0.live.get(),
             self.0.high_water.get(),
@@ -269,13 +268,13 @@ impl MetalVideo {
         )
     }
 
-    #[cfg(feature = "screen-e2e")]
+    #[cfg(feature = "metal-import-test")]
     #[allow(dead_code)] // Used by the screen E2E executable only.
-    pub(crate) fn withhold_completion(&self, value: bool) {
+    pub fn withhold_completion(&self, value: bool) {
         self.0.withhold_completion.set(value);
     }
 
-    pub(crate) fn print_diagnostics(&self) {
+    pub fn print_diagnostics(&self) {
         eprintln!(
             "native-video: metal_live={} metal_high_water={} fallback_reasons={:?}",
             self.0.live.get(),
@@ -463,14 +462,7 @@ fn check_mapped_geometry(top_left: bool, clean_coords: [[f32; 2]; 4]) -> Result<
 }
 
 impl NativeFrameImporter for MetalVideo {
-    fn renderer_error(&self) -> Option<&'static str> {
-        self.0.lost.load(Ordering::Acquire).then_some(LOST_RENDERER)
-    }
-
     fn import(&self, pixel: &CVPixelBuffer, texture_limit: usize) -> NativeFrameImport {
-        if let Some(reason) = self.renderer_error() {
-            return NativeFrameImport::RendererUnavailable(reason);
-        }
         match self.map(pixel, texture_limit) {
             Ok(picture) => NativeFrameImport::Imported(Box::new(picture)),
             Err(MappingError {

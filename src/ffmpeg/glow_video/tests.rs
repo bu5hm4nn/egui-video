@@ -51,7 +51,7 @@ fn empty_rounded_or_disjoint_rects_are_invisible() {
 #[cfg(target_os = "macos")]
 mod native_gl {
     use super::*;
-    use ffmpeg_next::{color, ffi, format::Pixel, frame::Video};
+    use crate::ffmpeg_next::{color, ffi, format::Pixel, frame::Video};
     use std::{
         ffi::{c_char, c_int, c_void, CStr, CString},
         ptr,
@@ -276,7 +276,7 @@ mod native_gl {
         assert!(GlowVideoRenderer::for_context(&other).is_none());
         #[cfg(feature = "from_bytes")]
         {
-            ffmpeg_next::init()?;
+            crate::ffmpeg_next::init()?;
             let mut clip = b"YUV4MPEG2 W4 H4 F25:1 Ip A1:1 C420jpeg\nFRAME\n".to_vec();
             clip.extend([128; 24]);
             assert!(crate::Player::new_from_bytes(&ctx, &clip)?.uses_gpu());

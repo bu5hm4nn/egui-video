@@ -1,4 +1,4 @@
-extern crate ffmpeg_next as ffmpeg;
+use crate::ffmpeg_next as ffmpeg;
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 use egui::{ColorImage, TextureHandle, TextureOptions};
@@ -150,6 +150,7 @@ pub struct VideoStreamer {
     first_timestamp: Option<i64>,
     seek_resume: Option<(f32, PlayerState)>,
     reported_output_error: bool,
+    playback_error: Option<String>,
 }
 
 /// Streams audio.
@@ -379,7 +380,7 @@ impl Player {
             #[cfg(feature = "diagnostics")]
             let trace_playing =
                 trace.enabled() && decoder.player_state.get_true() == PlayerState::Playing;
-            process_stream_state(
+            let result = process_stream_state(
                 &mut *decoder,
                 duration_ms,
                 true,
@@ -427,6 +428,13 @@ impl Player {
                     }
                 },
             );
+            if let Err(error) = result {
+                if error.downcast_ref::<ffmpeg::Error>() != Some(&ffmpeg::Error::Eof) {
+                    decoder
+                        .playback_error
+                        .get_or_insert_with(|| error.to_string());
+                }
+            }
             if let Some((target, resume)) = decoder.seek_resume.take() {
                 if decoder.player_state.get_updated() == PlayerState::Seeking(target) {
                     #[cfg(feature = "diagnostics")]
@@ -452,6 +460,11 @@ impl Player {
         });
         self.frame_thread = Some(frame_timer_guard);
         self.start_audio_if_ready();
+    }
+
+    /// Take a reported FFmpeg video decode, seek, or texture upload error.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.video_streamer.lock().playback_error.take()
     }
 
     fn start_audio_if_ready(&mut self) {
@@ -780,6 +793,7 @@ impl Player {
             first_timestamp,
             seek_resume: None,
             reported_output_error: false,
+            playback_error: None,
         };
         let texture_options = TextureOptions::LINEAR;
         let texture_handle = ctx.load_texture("vidstream", ColorImage::example(), texture_options);

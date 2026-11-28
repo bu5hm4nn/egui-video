@@ -13,7 +13,7 @@ mod e2e_lifecycle;
     target_os = "macos",
     target_arch = "aarch64"
 ))]
-mod native_metal;
+use egui_video::metal_import as native_metal;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod renderer;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -1,6 +1,6 @@
 //! Owned decoder output and validated upload parameters for the SDR YUV path.
 
-use ffmpeg_next::{ffi, frame::Video};
+use crate::ffmpeg_next::{ffi, frame::Video};
 use std::slice;
 
 pub(crate) struct YuvFrame {
@@ -253,7 +253,7 @@ fn color_parameters(range: u32, matrix: u32, transfer: u32, siting: u32) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ffmpeg_next::{color, format::Pixel};
+    use crate::ffmpeg_next::{color, format::Pixel};
 
     fn odd_frame() -> Video {
         let mut video = Video::empty();
