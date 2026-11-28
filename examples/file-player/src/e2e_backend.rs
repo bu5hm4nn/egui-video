@@ -245,7 +245,7 @@ impl Player {
 }
 
 #[cfg(all(not(feature = "avfoundation"), feature = "ffmpeg-linked"))]
-pub struct Player(egui_video::Player);
+pub struct Player(egui_video::FfmpegPlayer);
 
 #[cfg(all(not(feature = "avfoundation"), feature = "ffmpeg-linked"))]
 impl Player {
@@ -256,7 +256,7 @@ impl Player {
             .into_string()
             .map_err(|_| "FFmpeg requires a UTF-8 path")?;
         // Screen capture only: deliberately do not open an SDL audio device.
-        Ok(Self(egui_video::Player::new(&cc.egui_ctx, &path)?))
+        Ok(Self(egui_video::FfmpegPlayer::new(&cc.egui_ctx, &path)?))
     }
 
     pub fn begin_update(&self, _: &egui::Context) {}

@@ -32,10 +32,6 @@ glow-yuv = ["ffmpeg-linked", "dep:egui_glow"]
 diagnostics = ["dep:libc"]
 avfoundation = ["dep:block2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-foundation"]
 
-# Compatibility aliases for existing hosts and build scripts.
-video-ffmpeg = ["ffmpeg-linked"]
-gpu-glow = ["glow-yuv"]
-
 [workspace.dependencies]
 egui = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", features = [ "default" ] }
 eframe = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", default-features = false }

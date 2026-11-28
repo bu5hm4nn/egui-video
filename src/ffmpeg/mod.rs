@@ -71,15 +71,15 @@ fn format_duration(dur: Duration) -> String {
 
 type AudioSampleProducer =
     ringbuf::Producer<f32, Arc<ringbuf::SharedRb<f32, Vec<std::mem::MaybeUninit<f32>>>>>;
-/// The [`Player`] processes and controls streams of video/audio. This is what you use to show a video file.
-/// Initialize once, and use the [`Player::ui`] or [`Player::ui_at()`] functions to show the playback.
-pub struct Player {
+/// The [`FfmpegPlayer`] processes and controls streams of video/audio. This is what you use to show a video file.
+/// Initialize once, and use the [`FfmpegPlayer::ui`] or [`FfmpegPlayer::ui_at()`] functions to show the playback.
+pub struct FfmpegPlayer {
     // Signal in-flight workers before removing their mixer stream or dropping the timers.
     _stop_on_drop: StopOnDrop,
     audio_registration: Option<AudioRegistration>,
     /// The video streamer of the player.
     pub video_streamer: Arc<Mutex<VideoStreamer>>,
-    /// The audio streamer of the player. Won't exist unless [`Player::with_audio`] is called and there exists
+    /// The audio streamer of the player. Won't exist unless [`FfmpegPlayer::with_audio`] is called and there exists
     /// a valid audio stream in the file.
     pub audio_streamer: Option<Arc<Mutex<AudioStreamer>>>,
     /// The state of the player.
@@ -121,7 +121,7 @@ pub struct Player {
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
-/// The possible states of a [`Player`].
+/// The possible states of a [`FfmpegPlayer`].
 pub enum PlayerState {
     /// No playback.
     Stopped,
@@ -235,7 +235,7 @@ fn millisec_to_timestamp(millisec: i64, time_base: Rational) -> i64 {
     millisec.rescale(MILLISEC_TIME_BASE, time_base)
 }
 
-impl Player {
+impl FfmpegPlayer {
     /// A formatted string for displaying the duration of the video stream.
     pub fn duration_text(&mut self) -> String {
         format!(
@@ -621,7 +621,7 @@ impl Player {
     }
 
     #[cfg(feature = "from_bytes")]
-    /// Create a new [`Player`] from input bytes, using the same renderer selection as [`Self::new`].
+    /// Create a new [`FfmpegPlayer`] from input bytes, using the same renderer selection as [`Self::new`].
     pub fn new_from_bytes(ctx: &egui::Context, input_bytes: &[u8]) -> Result<Self> {
         Self::from_bytes_with(input_bytes, |path| Self::new(ctx, path))
     }
@@ -659,7 +659,7 @@ impl Player {
         Ok(player)
     }
 
-    /// Initializes the audio stream (if there is one), required for making a [`Player`] output audio.
+    /// Initializes the audio stream (if there is one), required for making a [`FfmpegPlayer`] output audio.
     pub fn with_audio(mut self, audio_device: &mut AudioDevice) -> Result<Self> {
         #[cfg(feature = "diagnostics")]
         let started = Instant::now();
@@ -713,7 +713,7 @@ impl Player {
         Ok(self)
     }
 
-    /// Create a new [`Player`]. Uses CPU video unless a Glow renderer has been
+    /// Create a new [`FfmpegPlayer`]. Uses CPU video unless a Glow renderer has been
     /// installed on this egui context via `GlowVideoRenderer::install`.
     pub fn new(ctx: &egui::Context, input_path: &String) -> Result<Self> {
         #[cfg(feature = "glow-yuv")]

@@ -24,7 +24,7 @@ For the FFmpeg backend, video decoding runs on the CPU. Its default renderer con
 | `glow-yuv` | FFmpeg YUV upload and conversion on Glow |
 | `metal-import` (`file-player`) | AVFoundation + wgpu with IOSurface import available |
 
-The library has no default features. The FFmpeg feature aliases `video-ffmpeg`, `gpu-glow`, and `file-player/ffmpeg` still work, as does the Rust name `Player`. Runtime FFmpeg discovery is not implemented.
+The library has no default features. Runtime FFmpeg discovery is not implemented.
 
 ## FFmpeg usage (`ffmpeg-linked`)
 ```rust
@@ -56,11 +56,11 @@ player.ui(ui, [player.width as f32, player.height as f32]);
 
 Enable `egui-video/glow-yuv` to opt in; add `from_bytes` for videos loaded from bytes. The fast path requires native desktop OpenGL 3.2+ / GLSL 1.50, three texture units, and sufficient texture dimensions. It supports progressive 8-bit software YUV420P, BT.601 or BT.709, limited or full range, and left or center chroma siting. Untagged frames default to limited BT.601 with left siting. Unsupported formats or contexts use CPU video; an oversized CPU texture is scaled to fit the host limit. GLES, the web, HDR, hardware decoding, and wgpu video are not part of this prototype. macOS has native Glow test coverage; Windows and Linux are unverified.
 
-For Gossip or another eframe host, keep the app's existing renderer selection. When `CreationContext::gl` is present, call `unsafe { GlowVideoRenderer::install(&cc.egui_ctx, gl) }` during app creation, with that Glow context current. This opts new players on that egui context into GPU video and schedules retired-texture cleanup automatically. Keep calling `Player::new` or `Player::new_from_bytes`, `with_audio`, and `player.ui` as usual. Without a successful install, those constructors still use CPU video. Keep the returned handle and call `unsafe { renderer.shutdown(gl) }` in eframe's Glow `on_exit` hook while the matching context is current.
+For Gossip or another eframe host, keep the app's existing renderer selection. When `CreationContext::gl` is present, call `unsafe { GlowVideoRenderer::install(&cc.egui_ctx, gl) }` during app creation, with that Glow context current. This opts new players on that egui context into GPU video and schedules retired-texture cleanup automatically. Keep calling `FfmpegPlayer::new` or `FfmpegPlayer::new_from_bytes`, `with_audio`, and `player.ui` as usual. Without a successful install, those constructors still use CPU video. Keep the returned handle and call `unsafe { renderer.shutdown(gl) }` in eframe's Glow `on_exit` hook while the matching context is current.
 
-For explicit per-player opt-in instead, use `GlowVideoRenderer::new` with `Player::new_glow` or `Player::new_from_bytes_glow`. With that setup, call `renderer.collect_garbage(ui.painter())` from your UI and `renderer.shutdown(gl)` before destroying the context.
+For explicit per-player opt-in instead, use `GlowVideoRenderer::new` with `FfmpegPlayer::new_glow` or `FfmpegPlayer::new_from_bytes_glow`. With that setup, call `renderer.collect_garbage(ui.painter())` from your UI and `renderer.shutdown(gl)` before destroying the context.
 
-`Player::texture_handle` holds the CPU image, or a small CPU poster while GPU video is enabled. Stopped GPU players show the poster and release their full-size planes on the next cleanup callback; paused players retain their last drawn frame. When Play starts a Glow player, it keeps the poster visible while it decodes and draws the first frame. Audio decoding and further video decoding start after that draw; no additional full-size frame queue is kept for stopped previews. A feed should stop players when collapsed or fully offscreen.
+`FfmpegPlayer::texture_handle` holds the CPU image, or a small CPU poster while GPU video is enabled. Stopped GPU players show the poster and release their full-size planes on the next cleanup callback; paused players retain their last drawn frame. When Play starts a Glow player, it keeps the poster visible while it decodes and draws the first frame. Audio decoding and further video decoding start after that draw; no additional full-size frame queue is kept for stopped previews. A feed should stop players when collapsed or fully offscreen.
 
 ### Example and benchmark
 
@@ -71,7 +71,7 @@ cargo run -p file-player --no-default-features --features avfoundation,glow -- /
 cargo run -p file-player --no-default-features --features metal-import -- /path/to/video.mp4
 ```
 
-`ffmpeg-linked,wgpu` uses FFmpeg with ordinary egui textures. `--video-texture` selects how the picture reaches egui, not the renderer. The FFmpeg player's `--video-texture glow-yuv` and `--bench` require Glow. The example's explicit `ffmpeg-linked` feature overrides `auto`; if both example renderer features are enabled, the example selects Glow. AVFoundation on wgpu tries Metal import and falls back to AVFoundation CPU textures; use `--video-texture=cpu` to force that path. The FFmpeg CLI still accepts `--renderer cpu|gpu`. Use `--no-default-features` to exclude FFmpeg and SDL2 from an AVFoundation build. The separate [screen-capture test player](tests/video03/README.md) uses the same build features.
+`ffmpeg-linked,wgpu` uses FFmpeg with ordinary egui textures. `--video-texture` selects how the picture reaches egui, not the renderer. The FFmpeg player's `--video-texture glow-yuv` and `--bench` require Glow. The example's explicit `ffmpeg-linked` feature overrides `auto`; if both example renderer features are enabled, the example selects Glow. AVFoundation on wgpu tries Metal import and falls back to AVFoundation CPU textures; use `--video-texture=cpu` to force that path. Use `--no-default-features` to exclude FFmpeg and SDL2 from an AVFoundation build. The separate [screen-capture test player](tests/video03/README.md) uses the same build features.
 
 ```sh
 cargo build --release -p file-player --no-default-features --features ffmpeg-linked,glow
@@ -96,7 +96,7 @@ Run from a native GUI session and alternate CPU/GPU order in later repetitions. 
 
 ### Diagnose startup stutter
 
-With the FFmpeg backend enabled, add `egui-video/diagnostics` and set `EGUI_VIDEO_DEBUG=1` when launching your host to emit diagnostics to stderr (for example, run `EGUI_VIDEO_DEBUG=1 cargo run --profile devel -p gossip --features video-ffmpeg,egui-video/diagnostics` from the Gossip checkout). The library’s `diagnostics` feature does not select a playback backend. The environment variable has no effect without both FFmpeg and diagnostics. Each player gets a numeric ID; diagnostics do not print media URLs or paths. Startup lines separate opening/probing, first-frame decode, poster preparation, the byte-to-tempfile copy, and audio setup. Playback lines show time to the first published frame, and in Glow mode the first draw, whether the upload allocated textures, and the CPU time spent in the GL upload calls.
+With the FFmpeg backend enabled, add `egui-video/diagnostics` and set `EGUI_VIDEO_DEBUG=1` when launching your host to emit diagnostics to stderr (for example, run `EGUI_VIDEO_DEBUG=1 cargo run -p file-player --no-default-features --features diagnostics` from this checkout). The library’s `diagnostics` feature does not select a playback backend. The environment variable has no effect without both FFmpeg and diagnostics. Each player gets a numeric ID; diagnostics do not print media URLs or paths. Startup lines separate opening/probing, first-frame decode, poster preparation, the byte-to-tempfile copy, and audio setup. Playback lines show time to the first published frame, and in Glow mode the first draw, whether the upload allocated textures, and the CPU time spent in the GL upload calls.
 
 While a Glow video is playing and visible, the widget requests a viewport repaint at the nominal frame interval as well as on new frame publication. This helps when worker-thread repaint requests are coalesced, but cannot bypass the host's frame limit or make a busy UI thread draw.
 

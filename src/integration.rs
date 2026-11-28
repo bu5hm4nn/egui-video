@@ -183,14 +183,14 @@ impl VideoContext {
             ))]
             Backend::Ffmpeg(audio) => {
                 let player = match source {
-                    Source::Path(path) => crate::Player::new(
+                    Source::Path(path) => crate::FfmpegPlayer::new(
                         &self.ctx,
                         &path
                             .to_str()
                             .ok_or_else(|| VideoError("FFmpeg requires a UTF-8 path".into()))?
                             .to_owned(),
                     ),
-                    Source::Bytes(bytes) => crate::Player::new_from_bytes(&self.ctx, bytes),
+                    Source::Bytes(bytes) => crate::FfmpegPlayer::new_from_bytes(&self.ctx, bytes),
                 }
                 .and_then(|player| player.with_audio(&mut audio.borrow_mut()))
                 .map_err(VideoError::from_display)?;
@@ -334,7 +334,7 @@ impl EmbeddedBackend for crate::AvFoundationPlayer {
     )
 ))]
 struct FfmpegPlayer {
-    player: crate::Player,
+    player: crate::FfmpegPlayer,
     _audio: std::rc::Rc<std::cell::RefCell<crate::AudioDevice>>,
 }
 

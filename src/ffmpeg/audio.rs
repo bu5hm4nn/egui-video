@@ -8,7 +8,7 @@ use crate::sdl2::{
 use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
 
-/// The playback device. Needs to be initialized (and kept alive!) for use by a [`Player`].
+/// The playback device. Needs to be initialized (and kept alive!) for use by a [`FfmpegPlayer`].
 pub type AudioDevice = audio::AudioDevice<AudioDeviceCallback>;
 
 type AudioSampleConsumer =
@@ -150,7 +150,7 @@ pub(super) fn packed<T: ffmpeg::frame::audio::Sample>(frame: &ffmpeg::frame::Aud
 }
 
 #[cfg(test)]
-use super::Player;
+use super::FfmpegPlayer;
 
 #[cfg(test)]
 #[test]
@@ -170,7 +170,7 @@ fn dropping_players_removes_only_their_mixer_streams() {
     // Synthetic black frames and stereo silence; no external media or ffmpeg CLI needed at test time.
     let clip = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/silent-av.mkv").to_owned();
     let create_player = |device: &mut AudioDevice| {
-        Player::new(&ctx, &clip)
+        FfmpegPlayer::new(&ctx, &clip)
             .unwrap()
             .with_audio(device)
             .unwrap()

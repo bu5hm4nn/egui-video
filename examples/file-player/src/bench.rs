@@ -7,7 +7,7 @@ use eframe::{
     glow::{self, HasContext as _},
 };
 use egui::{Context, Rect, Ui, Vec2, ViewportCommand};
-use egui_video::{Player, PlayerState};
+use egui_video::{FfmpegPlayer, PlayerState};
 use std::{
     cell::Cell,
     ffi::CStr,
@@ -73,7 +73,7 @@ pub fn print_context(gl: &glow::Context, requested: VideoTexture, window: &Range
 }
 
 impl Benchmark {
-    pub fn new(player: &mut Player, outcome: Outcome, window: Range<i64>) -> Self {
+    pub fn new(player: &mut FfmpegPlayer, outcome: Outcome, window: Range<i64>) -> Self {
         println!(
             "Video: {}x{} display aspect extent; {:.3} fps; audio={}",
             player.width,
@@ -96,7 +96,7 @@ impl Benchmark {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, player: &mut Player, requested_size: Vec2) {
+    pub fn show(&mut self, ui: &mut Ui, player: &mut FfmpegPlayer, requested_size: Vec2) {
         if self.finished {
             return;
         }
@@ -137,7 +137,7 @@ impl Benchmark {
             self.finish(&ctx, Err("Benchmark interrupted by playback controls; keep the pointer outside the video".into()));
             return;
         }
-        // Player::ui can consume EndOfFile and expose Stopped instead. Allow the last
+        // FfmpegPlayer::ui can consume EndOfFile and expose Stopped instead. Allow the last
         // paint/worker update to publish a report before reporting a short clip.
         if [state_before_draw, state]
             .iter()

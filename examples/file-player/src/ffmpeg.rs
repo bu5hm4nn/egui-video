@@ -10,7 +10,7 @@ use egui::{
     vec2, Align, CentralPanel, Context, Layout, Response, Sense, TopBottomPanel, Ui, UiBuilder,
     Vec2,
 };
-use egui_video::{AudioDevice, Player, PlayerState};
+use egui_video::{AudioDevice, FfmpegPlayer, PlayerState};
 use std::io;
 #[cfg(feature = "diagnostics")]
 use std::{cell::Cell, rc::Rc};
@@ -118,7 +118,7 @@ struct Session {
 }
 
 enum Media {
-    Clip(Box<Player>),
+    Clip(Box<FfmpegPlayer>),
     #[cfg(feature = "feed-fixture")]
     Feed(feed::Feed),
 }
@@ -203,7 +203,7 @@ impl App {
         let load_error = |e| io::Error::other(format!("Failed to load {path}: {e}"));
         let media = match self.mode {
             Mode::Player | Mode::Bench => {
-                let player = Player::new(ctx, path)
+                let player = FfmpegPlayer::new(ctx, path)
                     .and_then(|player| player.with_audio(&mut audio))
                     .map_err(load_error)?;
                 Media::Clip(Box::new(player))
@@ -214,7 +214,7 @@ impl App {
                     let bytes = std::fs::read(path)
                         .map_err(|e| io::Error::other(format!("Failed to read {path}: {e}")))?;
                     Media::Feed(feed::Feed::new(|slot| {
-                        Player::new_from_bytes(ctx, &bytes)
+                        FfmpegPlayer::new_from_bytes(ctx, &bytes)
                             .and_then(|player| player.with_audio(&mut audio))
                             .map_err(|e| {
                                 io::Error::other(format!(
@@ -346,7 +346,7 @@ impl eframe::App for App {
     }
 }
 
-pub(super) fn effective_video_texture(player: &Player) -> &'static str {
+pub(super) fn effective_video_texture(player: &FfmpegPlayer) -> &'static str {
     if player.uses_gpu() {
         "gpu"
     } else {
@@ -356,11 +356,11 @@ pub(super) fn effective_video_texture(player: &Player) -> &'static str {
 
 pub(super) fn draw_video(
     ui: &mut Ui,
-    player: &mut Player,
+    player: &mut FfmpegPlayer,
     bounds: Vec2,
     interactive: bool,
 ) -> Response {
-    // Lay out an explicit box while letting Player::ui preserve the clip's aspect ratio.
+    // Lay out an explicit box while letting FfmpegPlayer::ui preserve the clip's aspect ratio.
     let (rect, _) = ui.allocate_exact_size(bounds, Sense::hover());
     let clip = ui.clip_rect().intersect(rect);
     let mut child = ui.new_child(
@@ -375,7 +375,7 @@ pub(super) fn draw_video(
     player.ui(&mut child, [bounds.x, bounds.y])
 }
 
-pub(super) fn controls(ui: &mut Ui, player: &mut Player) {
+pub(super) fn controls(ui: &mut Ui, player: &mut FfmpegPlayer) {
     ui.horizontal_wrapped(|ui| {
         let state = player.player_state.get();
         let running = matches!(

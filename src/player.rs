@@ -28,7 +28,7 @@ pub trait VideoPlayer {
         )
     )
 ))]
-impl VideoPlayer for crate::Player {
+impl VideoPlayer for crate::FfmpegPlayer {
     fn ui(&mut self, ui: &mut egui::Ui, size: [f32; 2]) -> egui::Response {
         Self::ui(self, ui, size)
     }

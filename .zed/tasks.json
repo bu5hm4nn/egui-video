@@ -1,0 +1,32 @@
+[
+  {
+    "label": "Run file-player (Auto)",
+    "command": "cargo",
+    "args": ["run", "--release", "-p", "file-player", "--bin", "file-player", "--no-default-features", "--features", "auto,wgpu"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Run file-player (FFmpeg + Glow)",
+    "command": "cargo",
+    "args": ["run", "--release", "-p", "file-player", "--bin", "file-player", "--no-default-features", "--features", "ffmpeg-linked,glow"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Run file-player (FFmpeg + wgpu)",
+    "command": "cargo",
+    "args": ["run", "--release", "-p", "file-player", "--bin", "file-player", "--no-default-features", "--features", "ffmpeg-linked,wgpu"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Run file-player (AVFoundation + Glow)",
+    "command": "cargo",
+    "args": ["run", "--release", "-p", "file-player", "--bin", "file-player", "--no-default-features", "--features", "avfoundation,glow"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Run file-player (AVFoundation + wgpu)",
+    "command": "cargo",
+    "args": ["run", "--release", "-p", "file-player", "--bin", "file-player", "--no-default-features", "--features", "avfoundation,wgpu"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

@@ -2,12 +2,12 @@
 
 #[cfg(feature = "glow-yuv")]
 use super::nominal_frame_period;
-use super::{Player, PlayerState};
+use super::{FfmpegPlayer, PlayerState};
 #[cfg(feature = "glow-yuv")]
 use egui::Color32;
 use egui::{vec2, Image, Rect, Response, Sense, Ui};
 
-impl Player {
+impl FfmpegPlayer {
     fn video_image(&self, size: egui::Vec2) -> Image<'static> {
         let source = egui::load::SizedTexture::new(
             self.texture_handle.id(),
@@ -94,9 +94,9 @@ impl Player {
     }
 }
 
-impl crate::overlay::Controls for Player {
+impl crate::overlay::Controls for FfmpegPlayer {
     fn toggle_playback(&mut self) {
-        Player::toggle_playback(self);
+        FfmpegPlayer::toggle_playback(self);
     }
     fn is_seeking(&mut self) -> bool {
         matches!(self.player_state.get(), PlayerState::Seeking(_))
@@ -127,10 +127,10 @@ impl crate::overlay::Controls for Player {
         self.preseek_player_state.is_some()
     }
     fn finish_seek(&mut self) {
-        Player::finish_seek(self);
+        FfmpegPlayer::finish_seek(self);
     }
     fn duration_text(&mut self) -> String {
-        Player::duration_text(self)
+        FfmpegPlayer::duration_text(self)
     }
     fn has_audio(&self) -> bool {
         self.audio_streamer.is_some()
@@ -157,21 +157,26 @@ mod control_tests {
     use crate::ffmpeg_next as ffmpeg;
     use egui::{pos2, Event, Modifiers, PointerButton, Pos2, RawInput};
 
-    fn player(ctx: &egui::Context) -> Player {
+    fn player(ctx: &egui::Context) -> FfmpegPlayer {
         ffmpeg::init().unwrap();
         let mut clip = b"YUV4MPEG2 W160 H120 F1:1 Ip A1:1 C420jpeg\n".to_vec();
         for _ in 0..4 {
             clip.extend(b"FRAME\n");
             clip.resize(clip.len() + 160 * 120 * 3 / 2, 128);
         }
-        let mut player = Player::new_from_bytes(ctx, &clip).unwrap();
+        let mut player = FfmpegPlayer::new_from_bytes(ctx, &clip).unwrap();
         // The test drives UI events, not decode timing. Keep the first worker tick
         // well outside the input sequence so seek requests can be inspected directly.
         player.framerate = 0.1;
         player
     }
 
-    fn frame(ctx: &egui::Context, player: &mut Player, time: f64, events: Vec<Event>) -> Rect {
+    fn frame(
+        ctx: &egui::Context,
+        player: &mut FfmpegPlayer,
+        time: f64,
+        events: Vec<Event>,
+    ) -> Rect {
         let mut video = Rect::NOTHING;
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 240.0))),
@@ -196,7 +201,7 @@ mod control_tests {
         }
     }
 
-    fn click(ctx: &egui::Context, player: &mut Player, pos: Pos2, time: f64) {
+    fn click(ctx: &egui::Context, player: &mut FfmpegPlayer, pos: Pos2, time: f64) {
         frame(ctx, player, time, vec![Event::PointerMoved(pos)]);
         frame(ctx, player, time + 0.01, vec![button(pos, true)]);
         frame(ctx, player, time + 0.02, vec![button(pos, false)]);

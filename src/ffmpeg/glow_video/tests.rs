@@ -279,8 +279,8 @@ mod native_gl {
             crate::ffmpeg_next::init()?;
             let mut clip = b"YUV4MPEG2 W4 H4 F25:1 Ip A1:1 C420jpeg\nFRAME\n".to_vec();
             clip.extend([128; 24]);
-            assert!(crate::Player::new_from_bytes(&ctx, &clip)?.uses_gpu());
-            assert!(!crate::Player::new_from_bytes(&other, &clip)?.uses_gpu());
+            assert!(crate::FfmpegPlayer::new_from_bytes(&ctx, &clip)?.uses_gpu());
+            assert!(!crate::FfmpegPlayer::new_from_bytes(&other, &clip)?.uses_gpu());
         }
         let slot = target.renderer.slot();
         // Limited-range reference RGBA8 values, ordered top-left, top-right,

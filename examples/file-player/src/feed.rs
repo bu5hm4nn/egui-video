@@ -1,7 +1,7 @@
 use crate::ffmpeg::{controls, draw_video, effective_video_texture};
 use eframe::egui;
 use egui::{vec2, ScrollArea, Ui, Vec2};
-use egui_video::{Player, PlayerState};
+use egui_video::{FfmpegPlayer, PlayerState};
 use std::io;
 
 const SLOTS: usize = 6;
@@ -13,14 +13,14 @@ pub struct Feed {
 }
 
 struct Card {
-    player: Player,
+    player: FfmpegPlayer,
     collapsed: bool,
     autoplay: bool,
     offscreen_stops: u32,
 }
 
 impl Feed {
-    pub fn new(mut load: impl FnMut(usize) -> io::Result<Player>) -> io::Result<Self> {
+    pub fn new(mut load: impl FnMut(usize) -> io::Result<FfmpegPlayer>) -> io::Result<Self> {
         let mut cards = Vec::with_capacity(SLOTS);
         for slot in 0..SLOTS {
             let mut player = load(slot + 1)?;
@@ -94,7 +94,7 @@ impl Card {
             box_size
         };
         let bounds = box_size * (ui.available_width().max(1.0) / box_size.x).min(1.0);
-        // Cull fully hidden boxes before asking Player::ui to process state/paint. Keep partial
+        // Cull fully hidden boxes before asking FfmpegPlayer::ui to process state/paint. Keep partial
         // boxes in the normal clipped paint path (do not shrink them to the visible intersection).
         let box_rect = egui::Rect::from_min_size(ui.next_widget_position(), bounds);
         let clip = ui.clip_rect();
@@ -102,7 +102,7 @@ impl Card {
         if !box_visible {
             self.stop_offscreen(ui);
         }
-        // Draw even offscreen after stopping so Player::ui can process the stop. The inherited
+        // Draw even offscreen after stopping so FfmpegPlayer::ui can process the stop. The inherited
         // scroll clip also ensures the renderer sees the same visibility as the other widgets.
         let response = draw_video(ui, &mut self.player, bounds, !self.collapsed && box_visible);
         if self.collapsed {

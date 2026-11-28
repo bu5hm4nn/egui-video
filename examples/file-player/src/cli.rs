@@ -104,9 +104,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     continue;
                 }
                 "-h" | "--help" => return Ok(Command::Help),
-                flag if matches!(flag, "--renderer" | "--video-texture")
-                    || flag.starts_with("--video-texture=") =>
-                {
+                flag if flag == "--video-texture" || flag.starts_with("--video-texture=") => {
                     if texture_set {
                         return Err("the video texture path may only be set once".into());
                     }
@@ -114,11 +112,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                         .strip_prefix("--video-texture=")
                         .map(OsString::from)
                         .or_else(|| args.next());
-                    options.video_texture = match (flag, value.as_deref().and_then(|s| s.to_str()))
-                    {
-                        (_, Some("cpu")) => VideoTexture::Cpu,
-                        ("--renderer", Some("gpu")) => VideoTexture::GlowYuv,
-                        (flag, Some("glow-yuv")) if flag != "--renderer" => VideoTexture::GlowYuv,
+                    options.video_texture = match value.as_deref().and_then(|s| s.to_str()) {
+                        Some("cpu") => VideoTexture::Cpu,
+                        Some("glow-yuv") => VideoTexture::GlowYuv,
                         _ => return Err("--video-texture expects cpu or glow-yuv".into()),
                     };
                     texture_set = true;
@@ -214,24 +210,20 @@ mod tests {
     }
 
     #[test]
-    fn canonical_and_legacy_texture_flags_select_the_same_path() {
+    fn texture_flag_accepts_both_forms_but_not_the_old_renderer_flag() {
         assert_eq!(
             options(&["--video-texture", "glow-yuv"]),
-            options(&["--renderer", "gpu"])
+            options(&["--video-texture=glow-yuv"])
         );
-        assert_eq!(
-            options(&["--video-texture=cpu"]),
-            options(&["--renderer", "cpu"])
-        );
-        assert!(parse_args(&["--video-texture=cpu", "--renderer", "gpu"]).is_err());
+        assert!(parse_args(&["--renderer", "gpu"]).is_err());
     }
 
     #[test]
     fn benchmark_and_feed_arguments() {
         assert_eq!(
             options(&[
-                "--renderer",
-                "gpu",
+                "--video-texture",
+                "glow-yuv",
                 "--video-size",
                 "704x792",
                 "--bench",
@@ -255,7 +247,7 @@ mod tests {
     #[test]
     fn help_does_not_require_compiled_features_or_a_path() {
         assert_eq!(
-            parse_args(&["--renderer", "gpu", "--bench", "--help"]),
+            parse_args(&["--video-texture", "glow-yuv", "--bench", "--help"]),
             Ok(Command::Help)
         );
         assert_eq!(parse_args(&["-h"]), Ok(Command::Help));
@@ -270,9 +262,9 @@ mod tests {
             &["--bench-window", "5:13", "clip.mp4"],
             &["--bench", "--bench-window", "8:8", "clip.mp4"],
             &["--bogus"],
-            &["--renderer"],
-            &["--renderer", "wgpu"],
-            &["--renderer", "cpu", "--renderer", "gpu"],
+            &["--video-texture"],
+            &["--video-texture", "wgpu"],
+            &["--video-texture=cpu", "--video-texture=glow-yuv"],
             &["--video-size"],
             &["one.mp4", "two.mp4"],
             &[""],
@@ -298,7 +290,7 @@ mod tests {
 
     #[test]
     fn optional_features_have_build_hints() {
-        let gpu = options(&["--renderer", "gpu"]).check_features();
+        let gpu = options(&["--video-texture", "glow-yuv"]).check_features();
         let feed = options(&["--feed-fixture", "clip.mp4"]).check_features();
         let bench = options(&["--bench", "clip.mp4"]).check_features();
         assert_eq!(gpu.is_ok(), cfg!(feature = "glow-yuv"));

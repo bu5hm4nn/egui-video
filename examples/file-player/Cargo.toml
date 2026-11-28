@@ -17,9 +17,6 @@ glow-yuv = ["ffmpeg-linked", "glow", "egui-video/glow-yuv"]
 feed-fixture = ["ffmpeg-linked", "egui-video/from_bytes"]
 diagnostics = ["ffmpeg-linked", "glow", "egui-video/diagnostics"]
 
-# Compatibility aliases for existing build scripts.
-ffmpeg = ["ffmpeg-linked"]
-gpu-glow = ["glow-yuv"]
 # Private driver; does not affect the interactive binary.
 screen-e2e = ["egui-video/metal-import-test"]
 appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:raw-window-handle"]

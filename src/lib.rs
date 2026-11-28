@@ -24,18 +24,6 @@ mod ffmpeg;
         )
     )
 ))]
-pub use ffmpeg::Player as FfmpegPlayer;
-#[cfg(any(
-    feature = "ffmpeg-linked",
-    all(
-        feature = "auto",
-        any(
-            target_os = "linux",
-            target_os = "windows",
-            all(target_os = "macos", target_arch = "x86_64")
-        )
-    )
-))]
 pub use ffmpeg::*;
 
 mod player;
