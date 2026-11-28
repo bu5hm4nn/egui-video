@@ -306,6 +306,152 @@ mod smoke {
         );
     }
 
+    #[cfg(feature = "native-frame-import")]
+    fn experimental_startup_retry(clip: &Path) {
+        use egui_video::{NativeFrameImport, NativeFrameImporter};
+        struct SilentOutput;
+        impl NativeFrameImporter for SilentOutput {
+            fn import(&self, _: &objc2_core_video::CVPixelBuffer, _: usize) -> NativeFrameImport {
+                panic!("the suppressed experimental output or the CPU-only successor was sent to the importer");
+            }
+            fn suppress_experimental_samples(&self) -> bool {
+                true
+            }
+        }
+        let ctx = Context::default();
+        let mut player = NativePlayer::new(clip)
+            .unwrap()
+            .with_frame_importer(std::rc::Rc::new(SilentOutput));
+        player.set_muted(true);
+        player.set_volume(0.4);
+        player.play();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let target = loop {
+            runloop();
+            let before = player.position();
+            pass(&ctx, &mut player, true);
+            assert_eq!(player.state(), State::Loading, "{:?}", player.take_error());
+            if player.frame_stats().output_retries == 1 {
+                // On the swap pass, position is the captured seek target, not any
+                // transient jump from attaching the CPU output. Startup speed varies.
+                let target = player.position().unwrap();
+                assert!(
+                    target > 0.0 && before.is_some_and(|time| target >= time - 0.020),
+                    "clock moved backward at swap: {before:?} -> {target}"
+                );
+                break target;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "experimental output did not retry"
+            );
+        };
+        // Change intent while the restore is pending. The actual paused clock should
+        // match the captured time once the successor delivers a picture.
+        player.pause();
+        let (_, red) = video_color(&until(&ctx, &mut player, State::Paused));
+        assert!(red.r() > 180 && red.b() < 50);
+        let actual = player.position().unwrap();
+        assert!(
+            (actual - target).abs() < 0.001,
+            "restore: {target} -> {actual}"
+        );
+        let stats = player.frame_stats();
+        assert_eq!(stats.output_retries, 1);
+        assert_eq!(stats.imported, 0);
+        assert!(stats.cpu > 0 && stats.fallback == stats.cpu);
+        assert!(player.is_muted());
+        assert_eq!(player.volume(), 0.4);
+        assert!(player.seek(2.6));
+        let (_, blue) = video_color(&until(&ctx, &mut player, State::Paused));
+        assert!(blue.b() > 180 && blue.r() < 50);
+        assert_eq!(player.frame_stats().output_retries, 1);
+        println!(
+            "experimental startup starvation: CPU-only retry, nonzero clock and paused seek: OK"
+        );
+    }
+
+    #[cfg(feature = "native-frame-import")]
+    fn strict_import_rejects_fallback(clip: &Path) {
+        use egui_video::{NativeFrameImport, NativeFrameImporter};
+        struct Reject(bool);
+        impl NativeFrameImporter for Reject {
+            fn import(&self, _: &objc2_core_video::CVPixelBuffer, _: usize) -> NativeFrameImport {
+                NativeFrameImport::UseCpuFrame
+            }
+            fn suppress_experimental_samples(&self) -> bool {
+                self.0
+            }
+        }
+        for suppress in [false, true] {
+            let ctx = Context::default();
+            let mut player = NativePlayer::new(clip)
+                .unwrap()
+                .with_frame_importer(std::rc::Rc::new(Reject(suppress)))
+                .require_frame_import();
+            player.set_muted(true);
+            player.play();
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                runloop();
+                let out = pass(&ctx, &mut player, true);
+                assert!(!out
+                    .textures_delta
+                    .set
+                    .iter()
+                    .any(|(_, d)| d.image.width() > 128
+                        && matches!(d.image, egui::ImageData::Color(_))));
+                if player.state() == State::Failed {
+                    let error = player.take_error().unwrap().to_string();
+                    assert!(error.contains("Metal-only playback rejected"), "{error}");
+                    if suppress {
+                        assert!(error.contains("no usable sample"), "{error}");
+                    }
+                    break;
+                }
+                assert!(Instant::now() < deadline, "strict import did not fail");
+            }
+        }
+        println!("strict import rejection and starvation: no CPU picture: OK");
+    }
+
+    #[cfg(feature = "native-frame-import")]
+    fn reported_renderer_loss_stops_paused_playback(clip: &Path) {
+        use egui_video::{NativeFrameImport, NativeFrameImporter};
+        use std::{cell::Cell, rc::Rc};
+        struct Importer(Rc<Cell<bool>>);
+        impl NativeFrameImporter for Importer {
+            fn import(&self, _: &objc2_core_video::CVPixelBuffer, _: usize) -> NativeFrameImport {
+                NativeFrameImport::UseCpuFrame
+            }
+            fn suppress_experimental_samples(&self) -> bool {
+                true
+            }
+            fn renderer_error(&self) -> Option<&'static str> {
+                self.0.get().then_some("injected renderer loss")
+            }
+        }
+        let lost = Rc::new(Cell::new(false));
+        let ctx = Context::default();
+        let mut player = NativePlayer::new(clip)
+            .unwrap()
+            .with_frame_importer(Rc::new(Importer(lost.clone())));
+        player.set_muted(true);
+        player.play();
+        until(&ctx, &mut player, State::Playing);
+        player.pause();
+        lost.set(true);
+        pass(&ctx, &mut player, true);
+        assert_eq!(player.state(), State::Failed);
+        assert!(player.position().is_none() && player.aspect_ratio().is_none());
+        assert_eq!(
+            player.take_error().unwrap().to_string(),
+            "injected renderer loss"
+        );
+        assert!(player.take_error().is_none());
+        println!("renderer loss while paused: terminal error, session and picture released: OK");
+    }
+
     pub(super) fn run() {
         if let Some(path) = env::var_os("EGUI_VIDEO_NATIVE_THROUGHPUT_MP4") {
             throughput(Path::new(&path));
@@ -337,6 +483,12 @@ mod smoke {
             println!("Set EGUI_VIDEO_NATIVE_SMOKE_MP4 to the two-color H.264/AAC fixture; skipping playback checks.");
             return;
         };
+        #[cfg(feature = "native-frame-import")]
+        {
+            experimental_startup_retry(Path::new(&clip));
+            strict_import_rejects_fallback(Path::new(&clip));
+            reported_renderer_loss_stops_paused_playback(Path::new(&clip));
+        }
         let mut player = NativePlayer::new_from_bytes(&fs::read(clip).unwrap()).unwrap();
         let media_file = private_file();
         player.set_volume(0.4);

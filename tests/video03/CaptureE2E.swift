@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
@@ -97,7 +98,7 @@ private final class WindowRun {
     var windowID: CGWindowID?
     var seq = 0
 
-    init(_ binary: URL, fixture: URL, dir: URL) throws {
+    init(_ binary: URL, fixture: URL, dir: URL, renderer: String, motion: Bool = false) throws {
         self.dir = dir
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         process.executableURL = binary
@@ -105,6 +106,10 @@ private final class WindowRun {
         var env = ProcessInfo.processInfo.environment
         env["EGUI_VIDEO_SCREEN_E2E_DIR"] = dir.path
         env["EGUI_VIDEO_SCREEN_E2E_TITLE"] = title
+        env["EGUI_VIDEO_SCREEN_E2E_METAL"] = ["wgpu-metal": "import", "wgpu-metal-fallback": "fallback",
+            "wgpu-metal-startup-retry": "startup", "wgpu-metal-transition": "transition",
+            "wgpu-metal-metadata-retry": "metadata"][renderer]
+        env["EGUI_VIDEO_SCREEN_E2E_MOTION"] = motion ? "1" : nil
         process.environment = env
         try process.run()
     }
@@ -165,7 +170,7 @@ private final class WindowRun {
         }
     }
 
-    func capture() throws -> Raster {
+    func captureFilter() throws -> SCContentFilter {
         try alive()
         try preflight()
         // Revalidate the exact window on each capture; never fall back to a display,
@@ -178,7 +183,11 @@ private final class WindowRun {
             $0.title == title && $0.windowLayer == 0
         }) else { throw Failure("identified test window is no longer on screen") }
         try alive()
-        let filter = SCContentFilter(desktopIndependentWindow: window)
+        return SCContentFilter(desktopIndependentWindow: window)
+    }
+
+    func capture() throws -> Raster {
+        let filter = try captureFilter()
         let configuration = SCStreamConfiguration()
         configuration.width = Int(filter.contentRect.width.rounded())
         configuration.height = Int(filter.contentRect.height.rounded())
@@ -191,7 +200,7 @@ private final class WindowRun {
         configuration.includeChildWindows = false
         configuration.showsCursor = false
         configuration.capturesAudio = false
-        let image: CGImage = try boundedResult("capture test window \(window.windowID)") {
+        let image: CGImage = try boundedResult("capture test window \(windowID.map(String.init) ?? "unknown")") {
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration, completionHandler: $0)
         }
         guard image.width == configuration.width, image.height == configuration.height else {
@@ -215,10 +224,10 @@ private final class WindowRun {
     }
 }
 
-private func exercise(_ binary: URL, backend: String, renderer: String, fixture: URL, portrait: Bool, work: URL) throws {
+private func exercise(_ binary: URL, backend: String, renderer: String, fixture: URL, portrait: Bool, work: URL) throws -> [Int] {
     let label = "\(renderer)/\(portrait ? "portrait" : "landscape")"
     try preflight()
-    let run = try WindowRun(binary, fixture: fixture, dir: work.appendingPathComponent(label.replacingOccurrences(of: "/", with: "-")))
+    let run = try WindowRun(binary, fixture: fixture, dir: work.appendingPathComponent(label.replacingOccurrences(of: "/", with: "-")), renderer: renderer)
     defer { run.close() }
     do {
         try run.identifyWindow()
@@ -227,6 +236,11 @@ private func exercise(_ binary: URL, backend: String, renderer: String, fixture:
         // from the portrait fixture's track metadata, in both timeline phases.
         try run.awaitPicture("initial magenta", seconds: 7) {
             _ = try picture($0, portrait: portrait, phase: .magenta)
+        }
+        if renderer == "wgpu-metal-transition" {
+            // Force the incompatibility at nonzero media time, after actual presentation.
+            Thread.sleep(forTimeInterval: 1.2)
+            try run.command("retry", state: "Playing")
         }
         try run.awaitPicture("play advanced to cyan") {
             _ = try picture($0, portrait: portrait, phase: .cyan)
@@ -258,6 +272,7 @@ private func exercise(_ binary: URL, backend: String, renderer: String, fixture:
             }
         }
         print("PASS \(backend)/\(label): orientation/aspect, play advancement, pause/hold, seek, partial clipping, fully clipped stop")
+        return interiorGrid(before, bounds: bounds)
     } catch let skip as NotRun {
         throw skip
     } catch {
@@ -265,9 +280,47 @@ private func exercise(_ binary: URL, backend: String, renderer: String, fixture:
     }
 }
 
+private func interiorGrid(_ raster: Raster, bounds: Bounds? = nil) -> [Int] {
+    let bounds = bounds ?? Bounds(left: 0, top: 0, right: raster.width - 1, bottom: raster.height - 1)
+    var grid: [Int] = []
+    for y in 3...10 {
+        for x in 3...12 {
+            let i = ((bounds.top + bounds.height * y / 16) * raster.width + bounds.left + bounds.width * x / 16) * 4
+            grid.append(contentsOf: raster.bytes[i..<(i + 3)].map(Int.init))
+        }
+    }
+    return grid
+}
+
+private func compareParity(_ cpu: [Int], _ other: [Int], _ label: String) throws {
+    let deltas = zip(cpu, other).map { abs($0 - $1) }
+    guard !cpu.isEmpty, cpu.count == other.count, let peak = deltas.max(), peak <= 8 else {
+        throw Failure("\(label): unequal CPU/import window colors (max delta \(deltas.max() ?? -1))")
+    }
+    print("PASS \(label): \(deltas.count) RGB channel samples at paused seek, max delta \(peak)/255")
+}
+
+private func captureRealPaused(_ binary: URL, renderer: String, fixture: URL, work: URL) throws -> [Int] {
+    let run = try WindowRun(binary, fixture: fixture, dir: work.appendingPathComponent(renderer + "-real-parity"), renderer: renderer)
+    defer { run.close() }
+    try run.identifyWindow()
+    try run.command("play", state: "Playing")
+    try run.command("pause", state: "Paused")
+    try run.command("seek", state: "Paused")
+    var grid: [Int] = []
+    try run.awaitPicture("nonblank HEVC paused seek (\(renderer))") {
+        let sample = interiorGrid($0)
+        guard run.status()?.hasAspect == true, sample.filter({ $0 > 32 }).count >= 24 else {
+            throw Failure("waiting for visible nonblank real picture")
+        }
+        grid = sample
+    }
+    return grid
+}
+
 private func exerciseRealMedia(_ binary: URL, backend: String, renderer: String, fixture: URL, work: URL) throws {
     let label = "\(renderer)-\(fixture.lastPathComponent)"
-    let run = try WindowRun(binary, fixture: fixture, dir: work.appendingPathComponent(label))
+    let run = try WindowRun(binary, fixture: fixture, dir: work.appendingPathComponent(label), renderer: renderer)
     defer { run.close() }
     do {
         try run.identifyWindow()
@@ -275,14 +328,7 @@ private func exerciseRealMedia(_ binary: URL, backend: String, renderer: String,
         var first: [Int]?
         try run.awaitPicture("captured video changes", seconds: 12) { raster in
             guard run.status()?.hasAspect == true else { throw Failure("waiting for video") }
-            // Compare an interior grid to avoid window chrome and the transport controls.
-            var grid: [Int] = []
-            for y in 3...10 {
-                for x in 3...12 {
-                    let i = ((raster.height * y / 16) * raster.width + raster.width * x / 16) * 4
-                    grid.append(contentsOf: raster.bytes[i..<(i + 3)].map(Int.init))
-                }
-            }
+            let grid = interiorGrid(raster)
             guard let baseline = first else {
                 first = grid
                 throw Failure("got first capture; waiting for a different frame")
@@ -306,26 +352,70 @@ private func exerciseRealMedia(_ binary: URL, backend: String, renderer: String,
             let args = Array(CommandLine.arguments.dropFirst())
             if args.count == 2, args[0] == "--self-test" {
                 try pixelSelfTest()
+                try cadenceMarkerSelfTest()
                 try fixtureSelfTest(URL(fileURLWithPath: args[1], isDirectory: true))
                 return
             }
             try preflight()
             if args == ["--preflight"] { return }
-            guard args.count >= 4, ["native-macos", "ffmpeg"].contains(args[1]) else {
-                throw Failure("expected work directory, backend, Glow/wgpu executables, and optional media paths")
+            if args.count == 4, ["--cadence", "--cadence-motion"].contains(args[0]) {
+                let motion = args[0] == "--cadence-motion"
+                // Streaming (unlike single screenshots) needs an AppKit connection.
+                _ = NSApplication.shared
+                let work = URL(fileURLWithPath: args[1], isDirectory: true)
+                for (index, renderer) in ["wgpu-cpu", "wgpu-metal", "wgpu-metal", "wgpu-cpu"].enumerated() {
+                    fputs("Cadence \(index + 1)/4: opening \(renderer) test window\n", stderr)
+                    let run = try WindowRun(URL(fileURLWithPath: args[2]), fixture: URL(fileURLWithPath: args[3]),
+                                            dir: work.appendingPathComponent("cadence-\(index)"), renderer: renderer, motion: motion)
+                    defer { run.close() }
+                    try run.identifyWindow()
+                    try run.command("play", state: "Playing")
+                    try run.waitFor("playing video") { run.status()?.hasAspect == true }
+                    if motion { try run.command("motion", state: "Playing") }
+                    fputs("Cadence \(index + 1)/4: capturing for 8 seconds; window closes automatically\n", stderr)
+                    try measureCadence(filter: run.captureFilter(), label: renderer) {
+                        try run.alive()
+                        guard let status = run.status(), status.state == "Playing", status.hasAspect else {
+                            throw Failure("playback stopped during cadence capture")
+                        }
+                    }
+                }
+                return
+            }
+            guard args.count >= 3, ["native-macos", "native-metal", "ffmpeg"].contains(args[1]),
+                  args[1] == "native-metal" || args.count >= 4 else {
+                throw Failure("expected work directory, backend, executable(s), and optional media paths")
             }
             let work = URL(fileURLWithPath: args[0], isDirectory: true)
-            let backend = args[1]
-            let players = Array(zip(["glow", "wgpu"], args[2..<4]))
+            let experiment = args[1] == "native-metal"
+            let backend = experiment ? "native-macos" : args[1]
+            let players = experiment
+                ? ["wgpu-cpu", "wgpu-metal", "wgpu-metal-fallback", "wgpu-metal-startup-retry", "wgpu-metal-transition"].map { ($0, args[2]) }
+                : Array(zip(["glow", "wgpu"], args[2..<4]))
             for portrait in [false, true] {
                 let fixture = work.appendingPathComponent(portrait ? "portrait.mp4" : "landscape.mp4")
                 try writeFixture(fixture, portrait: portrait, bakeRotation: backend == "ffmpeg")
+                var cpu: [Int]?
                 for (renderer, binary) in players {
-                    try exercise(URL(fileURLWithPath: binary), backend: backend, renderer: renderer, fixture: fixture, portrait: portrait, work: work)
+                    let grid = try exercise(URL(fileURLWithPath: binary), backend: backend, renderer: renderer, fixture: fixture, portrait: portrait, work: work)
+                    if renderer == "wgpu-cpu" { cpu = grid }
+                    else if let cpu { try compareParity(cpu, grid, "\(renderer)/\(portrait ? "portrait" : "landscape")") }
                 }
             }
-            for path in args.dropFirst(4) {
-                for (renderer, binary) in players {
+            for path in args.dropFirst(experiment ? 3 : 4) {
+                let fixture = URL(fileURLWithPath: path)
+                if experiment && fixture.lastPathComponent == "photojoseph-sync-5994-hd.mov" {
+                    let binary = URL(fileURLWithPath: args[2])
+                    let cpu = try captureRealPaused(binary, renderer: "wgpu-cpu", fixture: fixture, work: work)
+                    let metal = try captureRealPaused(binary, renderer: "wgpu-metal", fixture: fixture, work: work)
+                    try compareParity(cpu, metal, fixture.lastPathComponent)
+                    continue
+                }
+                // The local BBB fixtures have untagged/guessed color.
+                let realPlayers = experiment
+                    ? [("wgpu-cpu", args[2]), ("wgpu-metal-metadata-retry", args[2])]
+                    : players
+                for (renderer, binary) in realPlayers {
                     try exerciseRealMedia(URL(fileURLWithPath: binary), backend: backend, renderer: renderer,
                                           fixture: URL(fileURLWithPath: path), work: work)
                 }

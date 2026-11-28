@@ -2,6 +2,8 @@
 
 mod controls;
 mod frame;
+#[cfg(feature = "native-frame-import")]
+mod parity;
 mod playback;
 mod session;
 
@@ -49,6 +51,71 @@ pub enum NativePlaybackState {
     Failed,
 }
 
+// Private, opt-in plumbing for file-player. A lease identifies an egui User texture and
+// the renderer owns registration, retirement and any GPU synchronization behind it.
+#[cfg(feature = "native-frame-import")]
+/// An owned registration of an externally provided egui texture.
+pub trait NativeFrameTexture {
+    /// User texture ID; the lease must defer external storage reuse until GPU completion.
+    fn id(&self) -> egui::TextureId;
+}
+
+#[cfg(feature = "native-frame-import")]
+/// Main-thread hook for the file-player experiment.
+pub trait NativeFrameImporter {
+    /// Import a fresh frame that passed the library's BGRA parity preflight.
+    fn import(
+        &self,
+        pixel: &objc2_core_video::CVPixelBuffer,
+        texture_limit: usize,
+    ) -> NativeFrameImport;
+
+    /// Terminal renderer failure, if known. CPU textures cannot revive a lost renderer.
+    #[doc(hidden)]
+    fn renderer_error(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Fault injection for the private screen regression: model a silent experimental output.
+    #[doc(hidden)]
+    fn suppress_experimental_samples(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(feature = "native-frame-import")]
+/// Decision from the private renderer integration.
+pub enum NativeFrameImport {
+    /// Successfully registered the external picture.
+    Imported(Box<dyn NativeFrameTexture>),
+    /// This picture is still usable with the CPU converter (e.g. at lease saturation).
+    UseCpuFrame,
+    /// Discard this picture and retry with a fresh CPU-only AVPlayer output.
+    RetryCpuOutput(&'static str),
+    /// The renderer cannot present any texture; CPU conversion would not help.
+    RendererUnavailable(&'static str),
+}
+
+#[cfg(feature = "native-frame-import")]
+#[derive(Clone, Copy, Debug, Default)]
+/// Frame decisions since the start of the current session. Not compositor counters.
+pub struct NativeFrameStats {
+    /// Successful CPU texture updates.
+    pub cpu: u64,
+    /// Successful external texture registrations.
+    pub imported: u64,
+    /// CPU updates in an import session, including after output renegotiation.
+    pub fallback: u64,
+    /// Explicit blank output events from AVFoundation.
+    pub blank: u64,
+    /// CPU-only AVPlayer video output replacements (at most one per session).
+    pub output_retries: u64,
+    /// Saved clock target for a position-preserving CPU output replacement.
+    pub retry_target: Option<f64>,
+    /// First accepted CPU picture after output replacement: (frame PTS, actual clock).
+    pub first_retry_picture: Option<(f64, f64)>,
+}
+
 /// Main-thread-only local video player. AVPlayer owns audio, seeking, and the media clock.
 ///
 /// Use [`Self::ui`] or [`Self::paint_at`] each visible UI pass. Both stop the player when
@@ -65,6 +132,10 @@ pub struct NativePlayer {
     awaiting_frame: Option<FrameWait>,
     first_poll: Option<Instant>,
     display: VideoDisplay,
+    #[cfg(feature = "native-frame-import")]
+    importer: Option<std::rc::Rc<dyn NativeFrameImporter>>,
+    #[cfg(feature = "native-frame-import")]
+    require_import: bool,
     volume: f32,
     muted: bool,
     scrub: Option<f64>,
@@ -97,12 +168,40 @@ impl NativePlayer {
             awaiting_frame: None,
             first_poll: None,
             display: VideoDisplay::default(),
+            #[cfg(feature = "native-frame-import")]
+            importer: None,
+            #[cfg(feature = "native-frame-import")]
+            require_import: false,
             volume: 1.0,
             muted: false,
             scrub: None,
             queued_overlay_seek: None,
             pending_error: None,
         })
+    }
+
+    /// File-player experiment. Set only before `play()` on a freshly created player.
+    #[cfg(feature = "native-frame-import")]
+    #[doc(hidden)]
+    pub fn with_frame_importer(mut self, importer: std::rc::Rc<dyn NativeFrameImporter>) -> Self {
+        assert!(self.session.is_none());
+        self.importer = Some(importer);
+        self
+    }
+
+    #[cfg(feature = "native-frame-import")]
+    #[doc(hidden)]
+    pub fn frame_stats(&self) -> NativeFrameStats {
+        self.display.stats
+    }
+
+    /// Benchmark only: fail playback rather than converting on the CPU.
+    #[cfg(feature = "native-frame-import")]
+    #[doc(hidden)]
+    pub fn require_frame_import(mut self) -> Self {
+        assert!(self.session.is_none() && self.importer.is_some());
+        self.require_import = true;
+        self
     }
 
     /// Write already downloaded MP4 bytes to a private temporary file, removed on failure
@@ -140,7 +239,16 @@ impl NativePlayer {
                 // A new timeline for replay; no retained end texture or pending callbacks.
                 self.release_session();
                 match autoreleasepool(|_| {
-                    Session::new(&self.path, self.mtm, self.volume, self.muted)
+                    Session::new(
+                        &self.path,
+                        self.mtm,
+                        self.volume,
+                        self.muted,
+                        #[cfg(feature = "native-frame-import")]
+                        self.importer.is_some(),
+                        #[cfg(feature = "native-frame-import")]
+                        self.require_import,
+                    )
                 }) {
                     Ok(session) => {
                         self.session = Some(session);

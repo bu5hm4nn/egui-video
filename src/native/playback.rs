@@ -1,8 +1,10 @@
 //! Drive the player and its egui texture from the visible UI pass.
 
+#[cfg(feature = "native-frame-import")]
+use super::session::CpuOutputRetry;
 use super::{
     error, frame,
-    session::{SeekStatus, VideoOutput, VideoSample},
+    session::{SeekStatus, Session, VideoOutput, VideoSample},
     NativePlaybackState, NativePlayer, NativeVideoError,
 };
 use egui::{Context, Mesh, Rect, TextureHandle, TextureOptions};
@@ -14,6 +16,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 // Pull at time zero before starting the clock so even a one-sample clip is displayable.
 // Don't hold at zero indefinitely: video can legitimately start after audio.
 const FIRST_FRAME_GRACE: Duration = Duration::from_millis(250);
+#[cfg(feature = "native-frame-import")]
+const EXPERIMENTAL_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(super) enum FrameWait {
     Startup {
@@ -86,6 +90,14 @@ impl FrameWait {
 #[derive(Default)]
 pub(super) struct VideoDisplay {
     texture: Option<TextureHandle>,
+    #[cfg(feature = "native-frame-import")]
+    imported: Option<Box<dyn super::NativeFrameTexture>>,
+    #[cfg(feature = "native-frame-import")]
+    pub(super) stats: super::NativeFrameStats,
+    #[cfg(feature = "native-frame-import")]
+    deferred_retry: Option<(String, Instant)>,
+    #[cfg(feature = "native-frame-import")]
+    first_cpu_after_retry: bool,
     // A blank only drops the picture; preserve layout and record that video was usable.
     geometry: Option<frame::Geometry>,
 }
@@ -93,6 +105,11 @@ pub(super) struct VideoDisplay {
 impl VideoDisplay {
     pub(super) fn blank(&mut self) {
         self.texture = None;
+        #[cfg(feature = "native-frame-import")]
+        {
+            self.imported = None;
+            self.deferred_retry = None;
+        }
     }
 
     pub(super) fn aspect_ratio(&self) -> Option<f32> {
@@ -100,23 +117,37 @@ impl VideoDisplay {
     }
 
     pub(super) fn mesh(&self, rect: Rect) -> Option<Mesh> {
-        Some(self.geometry.as_ref()?.mesh(rect, self.texture.as_ref()?.id()))
+        let id = self.texture.as_ref().map(TextureHandle::id);
+        #[cfg(feature = "native-frame-import")]
+        let id = id.or_else(|| self.imported.as_ref().map(|texture| texture.id()));
+        Some(self.geometry.as_ref()?.mesh(rect, id?))
     }
 
     fn apply(
         &mut self,
         ctx: &Context,
         output: VideoOutput<VideoSample>,
+        #[cfg(feature = "native-frame-import")] fallback: bool,
     ) -> Result<bool, NativeVideoError> {
         match output {
             VideoOutput::Unchanged => Ok(false),
             VideoOutput::Blank => {
                 self.blank();
-                Ok(true)
+                #[cfg(feature = "native-frame-import")]
+                {
+                    self.stats.blank += 1;
+                }
+                Ok(false)
             }
             VideoOutput::Frame((pixel, transform)) => {
                 let limit = ctx.input(|i| i.max_texture_side);
                 let (image, geometry) = frame::convert(&pixel, transform, limit)?;
+                #[cfg(feature = "native-frame-import")]
+                {
+                    self.imported = None;
+                    self.stats.cpu += 1;
+                    self.stats.fallback += u64::from(fallback);
+                }
                 if let Some(texture) = &mut self.texture {
                     texture.set(image, TextureOptions::LINEAR);
                 } else {
@@ -127,6 +158,170 @@ impl VideoDisplay {
                 Ok(true)
             }
         }
+    }
+
+    // True means a fresh picture was accepted, not just that a blank was processed.
+    fn pull(
+        &mut self,
+        ctx: &Context,
+        session: &mut Session,
+        wait: &mut Option<FrameWait>,
+        now: Instant,
+        #[cfg(feature = "native-frame-import")] importer: Option<&dyn super::NativeFrameImporter>,
+    ) -> Result<bool, NativeVideoError> {
+        #[cfg(not(feature = "native-frame-import"))]
+        let _ = (wait, now);
+        #[cfg(feature = "native-frame-import")]
+        let experimental = importer.filter(|_| session.experimental_output());
+        #[cfg(feature = "native-frame-import")]
+        if session.require_import && experimental.is_none() {
+            return Err(error("Metal-only playback has no experimental output"));
+        }
+        #[cfg(feature = "native-frame-import")]
+        let suppressed = experimental.is_some_and(|i| i.suppress_experimental_samples());
+        #[cfg(not(feature = "native-frame-import"))]
+        let suppressed = false;
+        let output = if suppressed {
+            VideoOutput::Unchanged
+        } else {
+            session.frame()
+        };
+        #[cfg(feature = "native-frame-import")]
+        if let Some(importer) = experimental {
+            use super::NativeFrameImport::*;
+            let rejection = match &output {
+                VideoOutput::Frame((pixel, transform)) => {
+                    session.experimental_wait = None;
+                    match session
+                        .import_track
+                        .and_then(|()| super::parity::pixel(pixel))
+                    {
+                        Err(reason) => Some(reason),
+                        Ok(()) => match frame::geometry(pixel, *transform) {
+                            Err(_) => Some("invalid display geometry"),
+                            Ok(geometry) => {
+                                match importer.import(pixel, ctx.input(|i| i.max_texture_side)) {
+                                    Imported(texture) => {
+                                        self.texture = None;
+                                        self.imported = Some(texture);
+                                        self.geometry = Some(geometry);
+                                        self.stats.imported += 1;
+                                        return Ok(true);
+                                    }
+                                    UseCpuFrame if session.require_import => {
+                                        return Err(error(
+                                            "Metal-only playback rejected same-frame CPU fallback",
+                                        ));
+                                    }
+                                    UseCpuFrame => None,
+                                    RetryCpuOutput(reason) => Some(reason),
+                                    RendererUnavailable(reason) => return Err(error(reason)),
+                                }
+                            }
+                        },
+                    }
+                }
+                _ => {
+                    // Don't mistake a known leading empty edit for a broken output.
+                    // Once a picture is established, 'unchanged' is normal (VFR, gaps).
+                    let leading_gap = session
+                        .first_video_time()
+                        .zip(session.position())
+                        .is_some_and(|(start, position)| position < start);
+                    if wait.is_some() && (!leading_gap || session.probing_end()) {
+                        let since = *session.experimental_wait.get_or_insert(now);
+                        (now.duration_since(since) >= EXPERIMENTAL_TIMEOUT)
+                            .then_some("no usable sample from experimental output")
+                    } else {
+                        session.experimental_wait = None;
+                        None
+                    }
+                }
+            };
+            if let Some(reason) = rejection {
+                self.retry_cpu_output(session, wait, now, reason, true)?;
+                return Ok(false);
+            }
+        }
+        match self.apply(
+            ctx,
+            output,
+            #[cfg(feature = "native-frame-import")]
+            importer.is_some(),
+        ) {
+            #[cfg(feature = "native-frame-import")]
+            Err(err) if experimental.is_some() => {
+                self.retry_cpu_output(session, wait, now, &err.to_string(), true)?;
+                Ok(false)
+            }
+            #[cfg(feature = "native-frame-import")]
+            Ok(true) if self.stats.output_retries == 1 && self.first_cpu_after_retry => {
+                self.first_cpu_after_retry = false;
+                self.stats.first_retry_picture = session.picture_timing();
+                Ok(true)
+            }
+            result => result,
+        }
+    }
+
+    #[cfg(feature = "native-frame-import")]
+    fn retry_cpu_output(
+        &mut self,
+        session: &mut Session,
+        wait: &mut Option<FrameWait>,
+        now: Instant,
+        reason: &str,
+        restore_position: bool,
+    ) -> Result<(), NativeVideoError> {
+        if session.require_import {
+            return Err(error(format!(
+                "Metal-only playback rejected CPU output retry: {reason}"
+            )));
+        }
+        let CpuOutputRetry::Swapped { position } = session.retry_cpu_output(restore_position)
+        else {
+            // Keep the last good picture and retry even if no new sample arrives.
+            self.deferred_retry = Some((reason.to_owned(), now));
+            return Ok(());
+        };
+        // Dropping the picture enqueues the lease for fence-based retirement. Keep the
+        // aspect and record of prior usable video, but never paint the rejected output.
+        self.blank();
+        self.stats.output_retries += 1;
+        self.stats.retry_target = position;
+        self.first_cpu_after_retry = true;
+        eprintln!(
+            "native-video: CPU-only output retry at {position:?} s (imports={}): {reason}",
+            self.stats.imported
+        );
+        if matches!(wait, Some(FrameWait::Recovery(_))) {
+            *wait = Some(FrameWait::Recovery(now));
+        } else {
+            *wait = Some(FrameWait::Required(now));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-frame-import")]
+    fn poll_deferred_retry(
+        &mut self,
+        session: &mut Session,
+        wait: &mut Option<FrameWait>,
+        now: Instant,
+    ) -> Result<bool, NativeVideoError> {
+        let Some((reason, since)) = self.deferred_retry.take() else {
+            return Ok(false);
+        };
+        if now.duration_since(since) >= FRAME_TIMEOUT {
+            return Err(error(format!(
+                "Timed out waiting for AVPlayer clock before CPU output retry: {reason}"
+            )));
+        }
+        self.retry_cpu_output(session, wait, now, &reason, true)?;
+        if self.deferred_retry.is_some() {
+            self.deferred_retry = Some((reason, since));
+        }
+        Ok(true)
     }
 
     fn ensure_usable_video(&self) -> Result<(), NativeVideoError> {
@@ -141,6 +336,12 @@ impl NativePlayer {
         if let Err(err) = autoreleasepool(|_| self.update_session(ctx)) {
             self.fail(err);
         }
+        #[cfg(feature = "native-frame-import")]
+        if self.display.deferred_retry.is_some()
+            || self.session.as_ref().is_some_and(Session::restoring_output)
+        {
+            ctx.request_repaint_after(FRAME_POLL);
+        }
         if self.awaiting_frame.is_some() || self.state == NativePlaybackState::Playing {
             ctx.request_repaint_after(FRAME_POLL);
         }
@@ -151,17 +352,59 @@ impl NativePlayer {
         let Some(session) = &mut self.session else {
             return Ok(());
         };
+        #[cfg(feature = "native-frame-import")]
+        if let Some(reason) = self
+            .importer
+            .as_deref()
+            .and_then(|importer| importer.renderer_error())
+        {
+            return Err(error(reason));
+        }
         session.check_error()?;
         if self.state == Ended {
             return Ok(());
         }
         let ready = session.ready()?;
-        let seek = session.finish_seek();
         let now = Instant::now();
+        #[cfg(feature = "native-frame-import")]
+        let restoring_output = session.restoring_output();
+        let seek = session.finish_seek(
+            #[cfg(feature = "native-frame-import")]
+            now,
+        )?;
+        #[cfg(feature = "native-frame-import")]
+        if restoring_output {
+            if seek == SeekStatus::Pending {
+                // Don't pull, resume, or let a picture timeout decide this seek's outcome.
+                return Ok(());
+            }
+            // Start the picture budget after the clock has been restored, not at the swap.
+            match &mut self.awaiting_frame {
+                Some(FrameWait::Required(since) | FrameWait::Recovery(since)) => *since = now,
+                _ => {}
+            }
+        }
+        #[cfg(feature = "native-frame-import")]
+        let import = self.importer.as_deref();
+        #[cfg(feature = "native-frame-import")]
+        if seek != SeekStatus::Pending
+            && self
+                .display
+                .poll_deferred_retry(session, &mut self.awaiting_frame, now)?
+        {
+            return Ok(());
+        }
 
         if session.probing_end() {
             if ready && seek == SeekStatus::Ready {
-                self.display.apply(ctx, session.frame())?;
+                self.display.pull(
+                    ctx,
+                    session,
+                    &mut self.awaiting_frame,
+                    now,
+                    #[cfg(feature = "native-frame-import")]
+                    import,
+                )?;
             }
             if self.display.geometry.is_some() {
                 return self.finish_end();
@@ -191,6 +434,16 @@ impl NativePlayer {
             // An EOF-time pull is outside the video edits and may miss a very short
             // sample between paints. If we never had a usable picture, seek the paused
             // player to a media edit with a fresh output before concluding it has none.
+            #[cfg(feature = "native-frame-import")]
+            if self.display.geometry.is_none() && ready && session.experimental_output() {
+                self.display.retry_cpu_output(
+                    session,
+                    &mut self.awaiting_frame,
+                    now,
+                    "ended without a usable experimental sample",
+                    false,
+                )?;
+            }
             if self.display.geometry.is_none() && ready && session.probe_end() {
                 self.awaiting_frame = Some(FrameWait::Required(now));
                 return Ok(());
@@ -201,8 +454,14 @@ impl NativePlayer {
         if ready
             && seek != SeekStatus::Pending
             && (self.state != Paused || self.awaiting_frame.is_some())
-            && self.display.apply(ctx, session.frame())?
-            && self.display.geometry.is_some()
+            && self.display.pull(
+                ctx,
+                session,
+                &mut self.awaiting_frame,
+                now,
+                #[cfg(feature = "native-frame-import")]
+                import,
+            )?
         {
             self.awaiting_frame = None;
             self.state = if self.wants_playing { Playing } else { Paused };
@@ -255,14 +514,28 @@ mod tests {
             texture: Some(texture),
             ..Default::default()
         };
-        assert!(!display.apply(&ctx, VideoOutput::Unchanged).unwrap());
+        assert!(!display
+            .apply(
+                &ctx,
+                VideoOutput::Unchanged,
+                #[cfg(feature = "native-frame-import")]
+                false,
+            )
+            .unwrap());
         assert!(display.texture.is_some());
         assert!(!ctx
             .run(RawInput::default(), |_| {})
             .textures_delta
             .free
             .contains(&id));
-        assert!(display.apply(&ctx, VideoOutput::Blank).unwrap());
+        assert!(!display
+            .apply(
+                &ctx,
+                VideoOutput::Blank,
+                #[cfg(feature = "native-frame-import")]
+                false,
+            )
+            .unwrap());
         assert!(display.texture.is_none());
         assert!(ctx
             .run(RawInput::default(), |_| {})

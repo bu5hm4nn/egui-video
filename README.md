@@ -59,7 +59,7 @@ cargo run -p file-player --no-default-features --features native-macos,glow -- /
 cargo run -p file-player --no-default-features --features native-macos,wgpu -- /path/to/video.mp4
 ```
 
-`ffmpeg,wgpu` uses FFmpeg with ordinary egui textures. The FFmpeg player's `--renderer cpu|gpu` option selects the video conversion path, not the window renderer; `gpu-glow` and the benchmark require Glow. If both backend features are enabled, Apple Silicon macOS selects AVFoundation; if both renderer features are enabled, Glow is selected. Use `--no-default-features` for a native build that excludes FFmpeg and SDL2 entirely. The separate [screen-capture test player](tests/video03/README.md) uses the same build features.
+`ffmpeg,wgpu` uses FFmpeg with ordinary egui textures. The FFmpeg player's `--renderer cpu|gpu` option selects the video conversion path, not the window renderer; `gpu-glow` and the benchmark require Glow. If both backend features are enabled, Apple Silicon macOS selects AVFoundation; if both renderer features are enabled, Glow is selected. On Apple Silicon macOS, pass `--native-texture=metal` to try Metal texture import with wgpu. Native playback defaults to CPU textures and falls back to them when Metal import is unavailable. Use `--no-default-features` for a native build that excludes FFmpeg and SDL2 entirely. The separate [screen-capture test player](tests/video03/README.md) uses the same build features.
 
 ```sh
 cargo build --release -p file-player --no-default-features --features ffmpeg,glow

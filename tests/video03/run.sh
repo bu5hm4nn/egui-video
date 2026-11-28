@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 case "${1:-}" in
-    ''|--native|--ffmpeg|--all|--preflight|--self-test) ;;
-    *) echo "usage: $0 [--native|--ffmpeg|--all|--preflight|--self-test]" >&2; exit 2 ;;
+    ''|--native|--ffmpeg|--all|--metal|--preflight|--self-test) ;;
+    *) echo "usage: $0 [--native|--ffmpeg|--all|--metal|--preflight|--self-test]" >&2; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
 if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
@@ -53,6 +53,17 @@ if [[ ${1:-} == --preflight ]]; then
     exit
 fi
 cd -- "$repo"
+if [[ ${1:-} == --metal ]]; then
+    cargo build --offline --release -p file-player --bin file-player-e2e --no-default-features \
+        --features native-metal,screen-e2e --target aarch64-apple-darwin --target-dir "$repo/target"
+    cp -- "$repo/target/aarch64-apple-darwin/release/file-player-e2e" "$work/player-wgpu"
+    "$work/capture" "$work" native-metal "$work/player-wgpu" ${real_media[@]+"${real_media[@]}"} &
+    helper_pid=$!
+    rc=0
+    wait "$helper_pid" || rc=$?
+    helper_pid=
+    exit "$rc"
+fi
 case "${1:-}" in
     --ffmpeg) backends=(ffmpeg) ;;
     --all) backends=(native-macos ffmpeg) ;;

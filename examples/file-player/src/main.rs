@@ -9,6 +9,20 @@ mod ffmpeg;
 mod file_toolbar;
 #[cfg(all(feature = "native-macos", target_os = "macos", target_arch = "aarch64"))]
 mod native;
+#[cfg(all(
+    feature = "native-macos",
+    feature = "wgpu",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod native_bench;
+#[cfg(all(
+    feature = "native-macos",
+    feature = "wgpu",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod native_metal;
 mod renderer;
 #[cfg(all(feature = "native-macos", target_os = "macos", target_arch = "aarch64"))]
 mod visibility;

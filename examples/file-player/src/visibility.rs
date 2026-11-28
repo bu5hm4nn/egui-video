@@ -20,6 +20,8 @@ struct Visibility {
     player: Rc<RefCell<Option<NativePlayer>>>,
     ctx: egui::Context,
     stop_pending: Cell<bool>,
+    #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+    saw_minimize: Cell<bool>,
 }
 
 define_class!(
@@ -31,7 +33,11 @@ define_class!(
 
     impl VideoWindowObserver {
         #[unsafe(method(videoWindowVisibilityChanged:))]
-        fn visibility_changed(&self, _: &NSNotification) {
+        fn visibility_changed(&self, _notification: &NSNotification) {
+            #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+            if &*_notification.name() == unsafe { NSWindowDidMiniaturizeNotification } {
+                self.ivars().saw_minimize.set(true);
+            }
             if !self.visible() {
                 let visibility = self.ivars();
                 if let Ok(mut player) = visibility.player.try_borrow_mut() {
@@ -90,6 +96,8 @@ impl WindowVisibility {
             player,
             ctx,
             stop_pending: Cell::new(false),
+            #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+            saw_minimize: Cell::new(false),
         });
         // SAFETY: initialize NSObject; the registered selector has the notification signature.
         // AppKit posts these notifications on the main thread, and Drop unregisters the observer.
@@ -110,6 +118,18 @@ impl WindowVisibility {
             }
             Self(observer)
         }
+    }
+
+    #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+    #[allow(dead_code)] // Used by the screen E2E executable only.
+    pub(super) fn window(&self) -> &NSWindow {
+        &self.0.ivars().window
+    }
+
+    #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+    #[allow(dead_code)] // Used by the screen E2E executable only.
+    pub(super) fn saw_minimize(&self) -> bool {
+        self.0.ivars().saw_minimize.get()
     }
 
     pub(super) fn can_paint(&self) -> bool {

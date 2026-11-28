@@ -25,6 +25,8 @@ For **each renderer**, check a representative 1080p H.264/AAC MP4 with audible a
 
 For the on-demand, window-only renderer pixel suite, see [VIDEO-03 capture E2E](../tests/video03/README.md).
 
+On Apple Silicon macOS, `file-player` with `native-macos,wgpu` supports opt-in IOSurface Metal import via `--native-texture=metal`. CPU textures remain the default and fallback. See [IOSurface Metal import](native-metal-experiment.md) for scope and benchmark results.
+
 ## Validation record
 
 Test machine: `aarch64-apple-darwin`, macOS 26.7.1 (25G241), SDK 27.2. egui/eframe/egui_glow stay on `20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78`. Live stable records from the [official crates.io sparse index](https://index.crates.io/) were checked before adding dependencies. Native library resolves `objc2` **0.6.5**, `block2` **0.6.2**, `objc2-av-foundation`, `objc2-core-media`, `objc2-core-video`, and `objc2-foundation` **0.3.2** each (transitive `objc2-core-foundation` and `objc2-core-graphics` also **0.3.2**), and byte loading uses `tempfile` **3.27.0**. FFmpeg backend dependency requirements are unchanged except for the shared `tempfile` version floor.

@@ -24,6 +24,9 @@ gpu-glow = ["video-ffmpeg", "dep:egui_glow"]
 diagnostics = ["video-ffmpeg", "dep:libc"]
 native-macos = ["dep:block2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-foundation"]
 
+# Private hook for the file-player experiment; no renderer dependency in the library.
+native-frame-import = ["native-macos", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "objc2-core-media/CMFormatDescription", "objc2-core-video/CVPixelFormatDescription"]
+
 [workspace.dependencies]
 egui = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", features = [ "default" ] }
 eframe = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", default-features = false }
@@ -49,6 +52,8 @@ itertools = { version = "0.10.5", optional = true }
 block2 = { version = "0.6.2", optional = true }
 objc2 = { version = "0.6.5", optional = true }
 objc2-av-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "AVAsset", "AVAssetTrack", "AVAssetTrackSegment", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "block2", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CGColorSpace"] }
 objc2-core-media = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CMTime", "CMTimeRange", "objc2"] }
 objc2-core-video = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "objc2", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSValue", "block2", "objc2-core-foundation"] }

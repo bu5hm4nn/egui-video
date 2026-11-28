@@ -81,11 +81,9 @@ impl Drop for LockedBuffer<'_> {
     }
 }
 
-pub(super) fn convert(
+pub(super) fn bgra_layout(
     pixel: &CVPixelBuffer,
-    transform: Transform,
-    max_side: usize,
-) -> Result<(ColorImage, Geometry), NativeVideoError> {
+) -> Result<(usize, usize, usize), NativeVideoError> {
     if CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_32BGRA
         || CVPixelBufferIsPlanar(pixel)
     {
@@ -97,6 +95,42 @@ pub(super) fn convert(
     if byte_extent(width, height, stride).is_none_or(|len| len > CVPixelBufferGetDataSize(pixel)) {
         return Err(error("Invalid BGRA dimensions or row stride"));
     }
+    Ok((width, height, stride))
+}
+
+pub(super) fn convert(
+    pixel: &CVPixelBuffer,
+    transform: Transform,
+    max_side: usize,
+) -> Result<(ColorImage, Geometry), NativeVideoError> {
+    let (width, height, stride) = bgra_layout(pixel)?;
+    let geometry = geometry(pixel, transform)?;
+
+    // SAFETY: the retained, non-planar Core Video output is read only while locked.
+    if unsafe { CVPixelBufferLockBaseAddress(pixel, CVPixelBufferLockFlags::ReadOnly) }
+        != kCVReturnSuccess
+    {
+        return Err(error("Could not lock AVFoundation video frame"));
+    }
+    let _lock = LockedBuffer(pixel);
+    let base = CVPixelBufferGetBaseAddress(pixel).cast::<u8>();
+    if base.is_null() {
+        return Err(error("Missing BGRA frame data"));
+    }
+    let image = bgra_image(width, height, max_side, |y| {
+        // SAFETY: extent is checked against the reported allocation and isize::MAX;
+        // slices cover only initialized pixel bytes, excluding any stride padding.
+        unsafe { std::slice::from_raw_parts(base.add(y * stride), width * 4) }
+    });
+    Ok((image, geometry))
+}
+
+pub(super) fn geometry(
+    pixel: &CVPixelBuffer,
+    transform: Transform,
+) -> Result<Geometry, NativeVideoError> {
+    let width = CVPixelBufferGetWidth(pixel);
+    let height = CVPixelBufferGetHeight(pixel);
     let display = CVImageBufferGetDisplaySize(pixel);
     let aperture = CVImageBufferGetCleanRect(pixel);
     let right = aperture.origin.x + aperture.size.width;
@@ -127,26 +161,7 @@ pub(super) fn convert(
     } else {
         (width as f64, height as f64)
     };
-    let geometry =
-        Geometry::new(transform, w, h, uv).ok_or_else(|| error("Invalid video track transform"))?;
-
-    // SAFETY: the retained, non-planar Core Video output is read only while locked.
-    if unsafe { CVPixelBufferLockBaseAddress(pixel, CVPixelBufferLockFlags::ReadOnly) }
-        != kCVReturnSuccess
-    {
-        return Err(error("Could not lock AVFoundation video frame"));
-    }
-    let _lock = LockedBuffer(pixel);
-    let base = CVPixelBufferGetBaseAddress(pixel).cast::<u8>();
-    if base.is_null() {
-        return Err(error("Missing BGRA frame data"));
-    }
-    let image = bgra_image(width, height, max_side, |y| {
-        // SAFETY: extent is checked against the reported allocation and isize::MAX;
-        // slices cover only initialized pixel bytes, excluding any stride padding.
-        unsafe { std::slice::from_raw_parts(base.add(y * stride), width * 4) }
-    });
-    Ok((image, geometry))
+    Geometry::new(transform, w, h, uv).ok_or_else(|| error("Invalid video track transform"))
 }
 
 fn byte_extent(width: usize, height: usize, stride: usize) -> Option<usize> {

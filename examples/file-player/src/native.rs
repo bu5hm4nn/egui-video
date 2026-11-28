@@ -8,6 +8,11 @@ use std::{
 };
 
 use super::visibility::WindowVisibility;
+#[cfg(feature = "wgpu")]
+use super::{
+    native_bench::{Benchmark, Motion},
+    native_metal::MetalVideo,
+};
 
 struct App {
     visibility: WindowVisibility,
@@ -15,6 +20,15 @@ struct App {
     media_path: String,
     pending_start: bool,
     load_error: Option<String>,
+    #[cfg(feature = "wgpu")]
+    experiment: Experiment,
+}
+
+#[cfg(feature = "wgpu")]
+struct Experiment {
+    metal: Option<MetalVideo>,
+    requested_metal: bool,
+    benchmark: Option<Benchmark>,
 }
 
 impl App {
@@ -23,6 +37,17 @@ impl App {
         *self.player.borrow_mut() = None;
         self.load_error = match NativePlayer::new(path) {
             Ok(player) => {
+                #[cfg(feature = "wgpu")]
+                let player = if let Some(metal) = &self.experiment.metal {
+                    let player = player.with_frame_importer(Rc::new(metal.clone()));
+                    if self.experiment.benchmark.is_some() {
+                        player.require_frame_import()
+                    } else {
+                        player
+                    }
+                } else {
+                    player
+                };
                 *self.player.borrow_mut() = Some(player);
                 self.pending_start = autoplay;
                 None
@@ -53,7 +78,17 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if !self.visibility.can_paint() {
+        let visible = self.visibility.can_paint();
+        #[cfg(feature = "wgpu")]
+        {
+            if let Some(metal) = &self.experiment.metal {
+                metal.poll(ctx);
+            }
+            if let Some(bench) = &mut self.experiment.benchmark {
+                bench.tick(ctx, visible);
+            }
+        }
+        if !visible {
             // Autoplay waits until eframe has shown the window.
             if self.pending_start {
                 ctx.request_repaint();
@@ -75,7 +110,25 @@ impl eframe::App for App {
                     }
                     let size = ui.available_size().max(egui::Vec2::splat(1.0));
                     player.ui(ui, size);
+                    #[cfg(feature = "wgpu")]
+                    if let Some(bench) = &mut self.experiment.benchmark {
+                        if bench.sample(
+                            ctx,
+                            player,
+                            self.experiment.requested_metal,
+                            self.experiment.metal.is_some(),
+                        ) {
+                            if let Some(metal) = &self.experiment.metal {
+                                metal.print_diagnostics();
+                            }
+                            player.stop();
+                        }
+                    }
                     if let Some(error) = player.take_error() {
+                        #[cfg(feature = "wgpu")]
+                        if self.experiment.benchmark.is_some() {
+                            eprintln!("native-bench: playback failed: {error}");
+                        }
                         self.load_error = Some(error.to_string());
                         ctx.request_repaint();
                     }
@@ -83,30 +136,100 @@ impl eframe::App for App {
             });
         // A notification may have arrived reentrantly during the pass.
         self.visibility.can_paint();
+        #[cfg(feature = "wgpu")]
+        if let Some(metal) = &self.experiment.metal {
+            metal.wake_for_retirement(ctx);
+        }
     }
 }
 
 pub(super) fn run() -> eframe::Result {
-    let mut args = std::env::args_os().skip(1);
-    let path = args.next();
-    if path
-        .as_deref()
-        .is_some_and(|arg| arg == "--help" || arg == "-h")
-    {
-        println!("Usage: file-player [PATH] (AVFoundation build)");
-        return Ok(());
-    }
-    if args.next().is_some() {
-        return Err(eframe::Error::AppCreation(
-            "Usage: file-player [PATH]".into(),
-        ));
+    let args = std::env::args_os().skip(1);
+    let mut path = None;
+    #[cfg(feature = "wgpu")]
+    let (mut texture_override, mut motion) = (None, None);
+    let mut positional_only = false;
+    for arg in args {
+        if !positional_only {
+            match arg.to_str() {
+                Some("--") => {
+                    positional_only = true;
+                    continue;
+                }
+                Some("--help" | "-h") => {
+                    println!("Usage: file-player [PATH] (AVFoundation build)");
+                    #[cfg(feature = "wgpu")]
+                    println!("   --native-texture=cpu|metal    select texture path (default cpu)\n   --native-bench=static|motion   measure media [3, 11) s; requires PATH");
+                    return Ok(());
+                }
+                #[cfg(feature = "wgpu")]
+                Some("--native-texture=metal" | "--native-texture=cpu") => {
+                    texture_override = Some(arg == "--native-texture=metal");
+                    continue;
+                }
+                #[cfg(feature = "wgpu")]
+                Some("--native-bench=static" | "--native-bench=motion") => {
+                    motion = Some(if arg == "--native-bench=motion" {
+                        Motion::MoveResize
+                    } else {
+                        Motion::Static
+                    });
+                    continue;
+                }
+                #[cfg(feature = "wgpu")]
+                Some(a) if a.starts_with("--native-texture") || a.starts_with("--native-bench") => {
+                    return Err(eframe::Error::AppCreation(
+                        "Invalid option; see --help".into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if path.replace(arg).is_some() {
+            return Err(eframe::Error::AppCreation(
+                "Usage: file-player [PATH]; see --help".into(),
+            ));
+        }
     }
     let renderer = crate::renderer::selected();
-    eframe::run_native(
+    let size = [960.0, 720.0];
+    #[cfg(feature = "wgpu")]
+    let (renderer, size) = if motion.is_some() || texture_override == Some(true) {
+        if motion.is_some() && path.is_none() {
+            return Err(eframe::Error::AppCreation(
+                "--native-bench requires a local path".into(),
+            ));
+        }
+        (
+            eframe::Renderer::Wgpu,
+            if motion.is_some() {
+                [640.0, 480.0]
+            } else {
+                size
+            },
+        )
+    } else {
+        (renderer, size)
+    };
+    #[cfg(feature = "wgpu")]
+    let requested_metal = texture_override.unwrap_or(false);
+    #[cfg(feature = "wgpu")]
+    let outcome = Rc::new(std::cell::Cell::new(false));
+    #[cfg(feature = "wgpu")]
+    let run_outcome = outcome.clone();
+    let viewport = egui::ViewportBuilder::default().with_inner_size(size);
+    #[cfg(feature = "wgpu")]
+    let viewport = if motion.is_some() {
+        // Avoid macOS window placement following the active display between A/B runs.
+        viewport.with_position([64.0, 64.0])
+    } else {
+        viewport
+    };
+    let result = eframe::run_native(
         "file-player",
         eframe::NativeOptions {
             renderer,
-            viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 720.0]),
+            viewport,
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -118,13 +241,50 @@ pub(super) fn run() -> eframe::Result {
                 media_path: String::new(),
                 pending_start: false,
                 load_error: None,
+                #[cfg(feature = "wgpu")]
+                experiment: Experiment {
+                    metal: if requested_metal {
+                        match MetalVideo::new(cc.wgpu_render_state.as_ref(), &cc.egui_ctx) {
+                            Ok(metal) => Some(metal),
+                            Err(error) if motion.is_some() => {
+                                return Err(format!(
+                                    "Metal benchmark requires an importer: {error}"
+                                )
+                                .into());
+                            }
+                            Err(error) => {
+                                eprintln!("native-video: CPU fallback for session: {error}");
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    },
+                    requested_metal,
+                    benchmark: motion.map(|kind| {
+                        Benchmark::new(kind, run_outcome, cc.wgpu_render_state.as_ref())
+                    }),
+                },
             };
             if let Some(path) = path {
                 let path = PathBuf::from(path);
                 app.media_path = path.to_string_lossy().into_owned();
                 app.load(&path, true);
+                #[cfg(feature = "wgpu")]
+                if motion.is_some() {
+                    if let Some(error) = app.load_error.take() {
+                        return Err(error.into());
+                    }
+                }
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    #[cfg(feature = "wgpu")]
+    if result.is_ok() && motion.is_some() && !outcome.get() {
+        return Err(eframe::Error::AppCreation(
+            "Native benchmark did not complete; see diagnostics".into(),
+        ));
+    }
+    result
 }

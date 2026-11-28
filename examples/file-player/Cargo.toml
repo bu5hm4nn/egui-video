@@ -7,9 +7,12 @@ default-run = "file-player"
 [features]
 default = ["ffmpeg", "glow"]
 ffmpeg = ["egui-video/video-ffmpeg", "dep:ffmpeg-next", "dep:sdl2", "dep:tracing-subscriber"]
-native-macos = ["egui-video/native-macos", "appkit"]
+# Cargo cannot enable dependencies only when two features are selected. Include the
+# target-only import dependencies here; the renderer integration also requires wgpu.
+native-macos = ["egui-video/native-frame-import", "appkit", "dep:metal", "dep:libc", "dep:objc2-core-foundation", "dep:objc2-core-video", "dep:objc2-io-surface", "dep:objc2-metal"]
 glow = ["eframe/glow"]
 wgpu = ["eframe/wgpu"]
+native-metal = ["native-macos", "wgpu"]
 gpu-glow = ["ffmpeg", "glow", "egui-video/gpu-glow"]
 feed-fixture = ["ffmpeg", "egui-video/from_bytes"]
 diagnostics = ["ffmpeg", "glow", "egui-video/diagnostics"]
@@ -31,6 +34,14 @@ objc2 = { version = "0.6.5", optional = true }
 objc2-app-kit = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSNotification", "NSString"] }
 raw-window-handle = { version = "0.6.2", optional = true }
+
+# wgpu-hal 24.0.4's texture_from_raw accepts exactly this ecosystem's metal::Texture.
+metal = { version = "=0.31.0", optional = true }
+libc = { version = "0.2", optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std"] }
+objc2-core-video = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CVMetalTexture", "CVMetalTextureCache", "CVPixelBufferIOSurface", "objc2-io-surface", "objc2-metal"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, optional = true, features = ["objc2-core-foundation"] }
+objc2-metal = { version = "0.3.2", default-features = false, optional = true, features = ["std", "objc2-io-surface"] }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSGraphics"] }
