@@ -28,7 +28,7 @@ all selected scenarios passed (four per backend).
 ## What is exercised
 
 The harness builds the separate `file-player-e2e` binary from the `file-player`
-package with `--no-default-features`, selecting `native-macos` or `ffmpeg` and
+package with `--no-default-features`, selecting `avfoundation` or `ffmpeg-linked` and
 `glow` or `wgpu` at build time, plus the private `screen-e2e` feature. The helper
 controls the real player widget inside a fixed clipping region. Only the test
 commands can move the video; pointer, keyboard and scroll-wheel input are not tested. The FFmpeg capture path uses CPU
@@ -54,7 +54,7 @@ The native variant must also release its media position and display aspect. This
 independent playback signal, not an inference from missing pixels; it does not
 measure GPU texture frees. Real minimize/restore, audible audio/A/V sync, and
 paused upload deduplication are not asserted by this suite. Use the manual
-checks in [native-macos.md](../../docs/native-macos.md) for audible sync and
+checks in [native macOS playback](../../docs/native-macos.md) for audible sync and
 minimize/restore.
 
 `--metal` uses one native wgpu E2E executable for baseline CPU, actual Metal,

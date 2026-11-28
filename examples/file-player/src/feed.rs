@@ -1,4 +1,4 @@
-use crate::ffmpeg::{controls, draw_video, effective_renderer};
+use crate::ffmpeg::{controls, draw_video, effective_video_texture};
 use eframe::egui;
 use egui::{vec2, ScrollArea, Ui, Vec2};
 use egui_video::{Player, PlayerState};
@@ -83,7 +83,7 @@ impl Card {
         }
         ui.label(format!(
             "{} · {:?} · {}",
-            effective_renderer(&self.player),
+            effective_video_texture(&self.player),
             self.player.player_state.get(),
             self.player.duration_text()
         ));

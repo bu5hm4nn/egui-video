@@ -25,9 +25,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(format!("{error}\n\n{}", cli::HELP).into()),
     };
     options.check_features()?;
-    if !cfg!(feature = "glow") && options.mode == Mode::Bench {
-        return Err("The benchmark requires the `glow` renderer feature".into());
-    }
     let mode = options.mode;
     let fixed_size = options.video_size.map(|[w, h]| vec2(w as f32, h as f32));
     let (title, window_size) = match mode {
@@ -97,7 +94,7 @@ struct App {
     media_path: String,
     session: Option<Session>,
     audio: sdl2::AudioSubsystem,
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     video_renderer: Option<egui_video::GlowVideoRenderer>,
     #[cfg(feature = "diagnostics")]
     bench: Option<bench::Benchmark>,
@@ -133,7 +130,7 @@ impl App {
         fixed_size: Option<Vec2>,
         #[cfg(feature = "diagnostics")] outcome: bench::Outcome,
     ) -> io::Result<Self> {
-        #[cfg(all(feature = "glow", any(feature = "gpu-glow", feature = "diagnostics")))]
+        #[cfg(all(feature = "glow", any(feature = "glow-yuv", feature = "diagnostics")))]
         let gl = cc
             .gl
             .as_ref()
@@ -145,10 +142,10 @@ impl App {
         let bench_window = options.bench_window.unwrap_or(5_000..25_000);
         #[cfg(all(feature = "diagnostics", feature = "glow"))]
         if options.mode == Mode::Bench {
-            bench::print_context(gl, options.renderer, &bench_window);
+            bench::print_context(gl, options.video_texture, &bench_window);
         }
-        #[cfg(feature = "gpu-glow")]
-        let video_renderer = if options.renderer == cli::Renderer::Gpu {
+        #[cfg(feature = "glow-yuv")]
+        let video_renderer = if options.video_texture == cli::VideoTexture::GlowYuv {
             // SAFETY: eframe invokes the app creator with its Glow context current.
             match unsafe { egui_video::GlowVideoRenderer::install(&cc.egui_ctx, gl) } {
                 Ok(renderer) => Some(renderer),
@@ -167,7 +164,7 @@ impl App {
             media_path: options.path.clone().unwrap_or_default(),
             session: None,
             audio,
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             video_renderer,
             #[cfg(feature = "diagnostics")]
             bench: None,
@@ -239,7 +236,7 @@ impl App {
 
     fn close(&mut self, #[cfg(feature = "glow")] _gl: Option<&glow::Context>) {
         self.session = None;
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         if let (Some(renderer), Some(gl)) = (self.video_renderer.take(), _gl) {
             // SAFETY: eframe has made this same context current for on_exit (or app creation failed).
             unsafe { renderer.shutdown(gl) };
@@ -273,14 +270,14 @@ impl App {
         }) = self.session.as_mut()
         {
             controls(ui, player);
-            let renderer = effective_renderer(player);
+            let video_texture = effective_video_texture(player);
             ui.label(format!(
                 "{} · {}×{} · {:.2} fps · {} on Glow",
                 player.duration_text(),
                 player.width,
                 player.height,
                 player.framerate,
-                renderer
+                video_texture
             ));
         }
     }
@@ -349,7 +346,7 @@ impl eframe::App for App {
     }
 }
 
-pub(super) fn effective_renderer(player: &Player) -> &'static str {
+pub(super) fn effective_video_texture(player: &Player) -> &'static str {
     if player.uses_gpu() {
         "gpu"
     } else {

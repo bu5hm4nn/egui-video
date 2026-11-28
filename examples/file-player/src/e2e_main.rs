@@ -1,14 +1,14 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod e2e_backend;
 #[cfg(all(
-    feature = "native-macos",
+    feature = "avfoundation",
     feature = "wgpu",
     target_os = "macos",
     target_arch = "aarch64"
 ))]
 mod e2e_lifecycle;
 #[cfg(all(
-    feature = "native-macos",
+    feature = "avfoundation",
     feature = "wgpu",
     target_os = "macos",
     target_arch = "aarch64"
@@ -19,7 +19,7 @@ mod renderer;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod screen_e2e;
 #[cfg(all(
-    feature = "native-macos",
+    feature = "avfoundation",
     feature = "wgpu",
     target_os = "macos",
     target_arch = "aarch64"
@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os()
         .nth(1)
         .ok_or("usage: file-player-e2e LOCAL_MP4")?;
-    #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--metal-lifecycle")) {
         let passed = std::rc::Rc::new(std::cell::Cell::new(false));
         let result = passed.clone();

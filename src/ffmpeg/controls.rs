@@ -1,9 +1,9 @@
 //! FFmpeg player controls and egui painting.
 
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 use super::nominal_frame_period;
 use super::{Player, PlayerState};
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 use egui::Color32;
 use egui::{vec2, Image, Rect, Response, Sense, Ui};
 
@@ -13,7 +13,7 @@ impl Player {
             self.texture_handle.id(),
             vec2(self.width as f32, self.height as f32),
         );
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         let tint = if let Some(glow) = &self.glow {
             // Keep the poster for the first paint and for stopped/evicted entries, without
             // filling the video rect twice per frame during steady-state GPU playback.
@@ -31,13 +31,13 @@ impl Player {
             .max_size(size)
             .maintain_aspect_ratio(true)
             .sense(Sense::click());
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         let image = image.tint(tint);
         image
     }
 
     fn draw_video(&self, ui: &Ui, response: &Response) {
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         if let Some(glow) = &self.glow {
             let state = self.player_state.cached_value;
             if self.uses_gpu() && state != PlayerState::Stopped && ui.is_rect_visible(response.rect)
@@ -58,7 +58,7 @@ impl Player {
                 );
             }
         }
-        #[cfg(not(feature = "gpu-glow"))]
+        #[cfg(not(feature = "glow-yuv"))]
         let _ = (ui, response);
     }
 

@@ -1,4 +1,4 @@
-use super::{error, frame::Transform, NativeVideoError};
+use super::{error, frame::Transform, AvFoundationError};
 use block2::RcBlock;
 use objc2::{
     msg_send,
@@ -26,13 +26,11 @@ use std::{
     },
 };
 
-#[cfg(feature = "native-frame-import")]
 use {
     objc2_core_media::CMTimeFlags,
     std::time::{Duration, Instant},
 };
 
-#[cfg(feature = "native-frame-import")]
 const OUTPUT_RESTORE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const WAITING: u8 = 0;
@@ -86,13 +84,11 @@ struct EndProbe {
     end_position: f64,
 }
 
-#[cfg(feature = "native-frame-import")]
 pub(super) enum CpuOutputRetry {
     DeferredNoClock,
     Swapped { position: Option<f64> },
 }
 
-#[cfg(feature = "native-frame-import")]
 fn clock_seconds(time: CMTime) -> Option<f64> {
     if !time.flags.contains(CMTimeFlags::Valid)
         || time.flags.intersects(CMTimeFlags::ImpliedValueFlagsMask)
@@ -110,7 +106,6 @@ struct Seek {
     complete: Arc<AtomicU8>,
     seconds: f64,
     to_end: bool,
-    #[cfg(feature = "native-frame-import")]
     restore_deadline: Option<Instant>,
 }
 
@@ -143,15 +138,13 @@ impl Seek {
                 complete,
                 seconds,
                 to_end,
-                #[cfg(feature = "native-frame-import")]
                 restore_deadline: None,
             },
             callback,
         )
     }
 
-    #[cfg(feature = "native-frame-import")]
-    fn poll(&self, now: Instant) -> Result<SeekStatus, NativeVideoError> {
+    fn poll(&self, now: Instant) -> Result<SeekStatus, AvFoundationError> {
         // The UI must observe completion within this wall-clock budget. This is
         // independent of picture delivery, playback intent, and frame-wait policy.
         if self
@@ -220,13 +213,9 @@ pub(super) struct Session {
     last_pts: Option<CMTime>,
     seek: Option<Seek>,
     playing: bool,
-    #[cfg(feature = "native-frame-import")]
     import_requested: bool,
-    #[cfg(feature = "native-frame-import")]
     pub(super) require_import: bool,
-    #[cfg(feature = "native-frame-import")]
     pub(super) import_track: Result<(), &'static str>,
-    #[cfg(feature = "native-frame-import")]
     pub(super) experimental_wait: Option<std::time::Instant>,
 }
 
@@ -236,9 +225,9 @@ impl Session {
         mtm: MainThreadMarker,
         volume: f32,
         muted: bool,
-        #[cfg(feature = "native-frame-import")] import_requested: bool,
-        #[cfg(feature = "native-frame-import")] require_import: bool,
-    ) -> Result<Self, NativeVideoError> {
+        import_requested: bool,
+        require_import: bool,
+    ) -> Result<Self, AvFoundationError> {
         let path = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| error("Invalid local video path"))?;
         // SAFETY: file URL consumes a NUL-terminated filesystem representation, never a URL string.
@@ -315,15 +304,16 @@ impl Session {
                 last_pts: None,
                 seek: None,
                 playing: false,
-                #[cfg(feature = "native-frame-import")]
                 import_requested,
-                #[cfg(feature = "native-frame-import")]
                 require_import,
-                #[cfg(feature = "native-frame-import")]
                 import_track: Err("unclassified video track"),
-                #[cfg(feature = "native-frame-import")]
                 experimental_wait: None,
             };
+            // Decide whether the track is eligible before attaching an experimental
+            // output or starting the playback clock.
+            if session.import_requested {
+                return Ok(session);
+            }
             session.attach_output();
             Ok(session)
         }
@@ -345,7 +335,6 @@ impl Session {
             let key: &NSString = kCVPixelBufferPixelFormatTypeKey.as_ref();
             let options =
                 NSDictionary::from_retained_objects(&[key], std::slice::from_ref(&format));
-            #[cfg(feature = "native-frame-import")]
             let options = if self.import_requested {
                 use objc2_core_video::{
                     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
@@ -381,12 +370,10 @@ impl Session {
         }
     }
 
-    #[cfg(feature = "native-frame-import")]
     pub(super) fn experimental_output(&self) -> bool {
         self.import_requested && self.output.is_some()
     }
 
-    #[cfg(feature = "native-frame-import")]
     pub(super) fn retry_cpu_output(&mut self, restore_position: bool) -> CpuOutputRetry {
         debug_assert!(self.experimental_output() && self.seek.is_none());
         // AVFoundation can jump when output attributes change. Read the actual clock,
@@ -422,7 +409,6 @@ impl Session {
         }
     }
 
-    #[cfg(feature = "native-frame-import")]
     pub(super) fn restoring_output(&self) -> bool {
         self.seek
             .as_ref()
@@ -430,17 +416,14 @@ impl Session {
     }
 
     fn detach_output(&mut self) {
-        #[cfg(feature = "native-frame-import")]
-        {
-            self.experimental_wait = None;
-        }
+        self.experimental_wait = None;
         if let Some(output) = self.output.take() {
             // SAFETY: this output was attached to this item and is removed only once.
             unsafe { self.item.removeOutput(&output) };
         }
     }
 
-    pub(super) fn check_error(&self) -> Result<(), NativeVideoError> {
+    pub(super) fn check_error(&self) -> Result<(), AvFoundationError> {
         if let Some(message) = self.failure.lock().unwrap().take() {
             return Err(error(message));
         }
@@ -462,7 +445,7 @@ impl Session {
     }
 
     #[allow(deprecated)] // Keys are checked as loaded before the synchronous getters.
-    pub(super) fn ready(&mut self) -> Result<bool, NativeVideoError> {
+    pub(super) fn ready(&mut self) -> Result<bool, AvFoundationError> {
         // SAFETY: accessors read previously loaded properties on the UI thread.
         unsafe {
             match &self.metadata {
@@ -482,17 +465,13 @@ impl Session {
                         ns_string!("segments"),
                         ns_string!("formatDescriptions"),
                     ];
-                    #[cfg(feature = "native-frame-import")]
                     let loaded =
                         load_keys(&*track, &keys[..if self.import_requested { 3 } else { 2 }]);
-                    #[cfg(not(feature = "native-frame-import"))]
-                    let loaded = load_keys(&*track, &keys[..2]);
                     self.metadata = Metadata::VideoProperties(track, loaded);
                 }
                 Metadata::VideoProperties(track, loaded) if loaded.load(Ordering::Acquire) => {
                     check_key(track, ns_string!("preferredTransform"))?;
                     let t = track.preferredTransform();
-                    #[cfg(feature = "native-frame-import")]
                     if self.import_requested
                         && check_key(track, ns_string!("formatDescriptions")).is_ok()
                     {
@@ -530,6 +509,20 @@ impl Session {
                             })
                         });
                     self.metadata = Metadata::Ready(Transform([t.a, t.b, t.c, t.d]), range);
+                    if self.output.is_none() {
+                        if let Err(reason) = self.import_track {
+                            if self.require_import {
+                                return Err(error(format!(
+                                    "Metal-only playback rejected track: {reason}"
+                                )));
+                            }
+                            self.import_requested = false;
+                            eprintln!(
+                                "native-video: CPU output selected before playback: {reason}"
+                            );
+                        }
+                        self.attach_output();
+                    }
                 }
                 _ => {}
             }
@@ -570,7 +563,6 @@ impl Session {
         (seconds.is_finite() && seconds > 0.0).then_some(seconds)
     }
 
-    #[cfg(feature = "native-frame-import")]
     pub(super) fn picture_timing(&self) -> Option<(f64, f64)> {
         // SAFETY: main-thread access to the retained AVPlayer.
         Some((
@@ -624,13 +616,7 @@ impl Session {
         self.wants_playing(false);
         self.detach_output();
         self.last_pts = None;
-        self.begin_seek(
-            time,
-            seconds,
-            to_end,
-            #[cfg(feature = "native-frame-import")]
-            None,
-        );
+        self.begin_seek(time, seconds, to_end, None);
     }
 
     fn begin_seek(
@@ -638,11 +624,10 @@ impl Session {
         time: CMTime,
         seconds: f64,
         to_end: bool,
-        #[cfg(feature = "native-frame-import")] restore_deadline: Option<Instant>,
+        restore_deadline: Option<Instant>,
     ) {
         self.ended.clear();
         let (seek, callback) = Seek::new(seconds, to_end);
-        #[cfg(feature = "native-frame-import")]
         let seek = Seek {
             restore_deadline,
             ..seek
@@ -697,23 +682,15 @@ impl Session {
         true
     }
 
-    pub(super) fn finish_seek(
-        &mut self,
-        #[cfg(feature = "native-frame-import")] now: Instant,
-    ) -> Result<SeekStatus, NativeVideoError> {
+    pub(super) fn finish_seek(&mut self, now: Instant) -> Result<SeekStatus, AvFoundationError> {
         let Some(seek) = &self.seek else {
             return Ok(SeekStatus::Ready);
         };
-        #[cfg(feature = "native-frame-import")]
         let status = seek.poll(now)?;
-        #[cfg(not(feature = "native-frame-import"))]
-        let status = seek.status();
         if status != SeekStatus::Pending {
-            #[cfg(feature = "native-frame-import")]
             let restore_at = seek.restore_deadline.map(|_| seek.seconds);
             self.seek = None; // queries now use the actual AVPlayer time, not the requested time
             self.ended.clear();
-            #[cfg(feature = "native-frame-import")]
             if let Some(target) = restore_at {
                 // The CPU successor is already attached. Guard against both cancellation
                 // and a platform that reports a completed seek at the wrong time.
@@ -810,7 +787,7 @@ fn load_keys(
     loaded
 }
 
-fn check_key(object: &AnyObject, key: &NSString) -> Result<(), NativeVideoError> {
+fn check_key(object: &AnyObject, key: &NSString) -> Result<(), AvFoundationError> {
     // This protocol selector is not exposed by objc2-av-foundation. The SDK signature is
     // `AVKeyValueStatus statusOfValueForKey:(NSString *)key error:(NSError **)outError`.
     // SAFETY: callers pass an AVAsset or AVAssetTrack, and null is a valid error out pointer.
@@ -865,7 +842,6 @@ mod tests {
         assert!(signal.take_at_end(|| (unsafe { CMTime::new(500, 60_000) }, duration)));
     }
 
-    #[cfg(feature = "native-frame-import")]
     #[test]
     fn output_retry_rejects_unusable_clock_snapshots() {
         use objc2_core_media::{kCMTimeIndefinite, kCMTimePositiveInfinity};
@@ -892,7 +868,6 @@ mod tests {
         assert_eq!(clock_seconds(fractional), Some(2.5));
     }
 
-    #[cfg(feature = "native-frame-import")]
     #[test]
     fn output_restore_times_out_without_a_callback() {
         let start = Instant::now();
@@ -912,7 +887,6 @@ mod tests {
         assert!(seek.poll(deadline).is_err());
     }
 
-    #[cfg(feature = "native-frame-import")]
     #[test]
     fn user_seek_does_not_inherit_superseded_output_restore_callback_or_deadline() {
         let expired = Instant::now() + OUTPUT_RESTORE_TIMEOUT;

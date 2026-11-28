@@ -2,7 +2,7 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod smoke {
     use egui::{pos2, vec2, Color32, Context, FullOutput, RawInput, Rect};
-    use egui_video::{NativePlaybackState as State, NativePlayer};
+    use egui_video::{AvFoundationPlaybackState as State, AvFoundationPlayer};
     use objc2::rc::autoreleasepool;
     use objc2_foundation::{NSDate, NSRunLoop};
     use std::{
@@ -12,7 +12,7 @@ mod smoke {
         time::{Duration, Instant},
     };
 
-    fn pass(ctx: &Context, player: &mut NativePlayer, visible: bool) -> FullOutput {
+    fn pass(ctx: &Context, player: &mut AvFoundationPlayer, visible: bool) -> FullOutput {
         ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
@@ -33,7 +33,7 @@ mod smoke {
 
     fn controls_inside_video(clip: &Path) {
         let ctx = Context::default();
-        let mut player = NativePlayer::new(clip).unwrap();
+        let mut player = AvFoundationPlayer::new(clip).unwrap();
         let mut video = Rect::NOTHING;
         let output = ctx.run(RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -92,7 +92,7 @@ mod smoke {
         runloop_for(0.010);
     }
 
-    fn until(ctx: &Context, player: &mut NativePlayer, state: State) -> FullOutput {
+    fn until(ctx: &Context, player: &mut AvFoundationPlayer, state: State) -> FullOutput {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             runloop();
@@ -132,8 +132,8 @@ mod smoke {
         (*id, image.pixels[image.pixels.len() / 2])
     }
 
-    fn open_in_leading_gap(ctx: &Context, clip: &Path) -> NativePlayer {
-        let mut player = NativePlayer::new(clip).unwrap();
+    fn open_in_leading_gap(ctx: &Context, clip: &Path) -> AvFoundationPlayer {
+        let mut player = AvFoundationPlayer::new(clip).unwrap();
         player.set_muted(true);
         player.play();
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -269,7 +269,7 @@ mod smoke {
     // not compositor presentation. The input is the local 60 fps stress clip.
     fn throughput(path: &Path) {
         let ctx = Context::default();
-        let mut player = NativePlayer::new(path).unwrap();
+        let mut player = AvFoundationPlayer::new(path).unwrap();
         player.set_muted(true);
         player.play();
         until(&ctx, &mut player, State::Playing);
@@ -306,7 +306,6 @@ mod smoke {
         );
     }
 
-    #[cfg(feature = "native-frame-import")]
     fn experimental_startup_retry(clip: &Path) {
         use egui_video::{NativeFrameImport, NativeFrameImporter};
         struct SilentOutput;
@@ -319,7 +318,7 @@ mod smoke {
             }
         }
         let ctx = Context::default();
-        let mut player = NativePlayer::new(clip)
+        let mut player = AvFoundationPlayer::new(clip)
             .unwrap()
             .with_frame_importer(std::rc::Rc::new(SilentOutput));
         player.set_muted(true);
@@ -371,7 +370,6 @@ mod smoke {
         );
     }
 
-    #[cfg(feature = "native-frame-import")]
     fn strict_import_rejects_fallback(clip: &Path) {
         use egui_video::{NativeFrameImport, NativeFrameImporter};
         struct Reject(bool);
@@ -385,7 +383,7 @@ mod smoke {
         }
         for suppress in [false, true] {
             let ctx = Context::default();
-            let mut player = NativePlayer::new(clip)
+            let mut player = AvFoundationPlayer::new(clip)
                 .unwrap()
                 .with_frame_importer(std::rc::Rc::new(Reject(suppress)))
                 .require_frame_import();
@@ -415,7 +413,6 @@ mod smoke {
         println!("strict import rejection and starvation: no CPU picture: OK");
     }
 
-    #[cfg(feature = "native-frame-import")]
     fn reported_renderer_loss_stops_paused_playback(clip: &Path) {
         use egui_video::{NativeFrameImport, NativeFrameImporter};
         use std::{cell::Cell, rc::Rc};
@@ -433,7 +430,7 @@ mod smoke {
         }
         let lost = Rc::new(Cell::new(false));
         let ctx = Context::default();
-        let mut player = NativePlayer::new(clip)
+        let mut player = AvFoundationPlayer::new(clip)
             .unwrap()
             .with_frame_importer(Rc::new(Importer(lost.clone())));
         player.set_muted(true);
@@ -458,12 +455,12 @@ mod smoke {
             return;
         }
         let ctx = Context::default();
-        assert!(NativePlayer::new("https://example.invalid/clip.mp4").is_err());
-        assert!(NativePlayer::new(".").is_err());
-        assert!(std::thread::spawn(|| NativePlayer::new(".").is_err())
+        assert!(AvFoundationPlayer::new("https://example.invalid/clip.mp4").is_err());
+        assert!(AvFoundationPlayer::new(".").is_err());
+        assert!(std::thread::spawn(|| AvFoundationPlayer::new(".").is_err())
             .join()
             .unwrap());
-        let mut corrupt = NativePlayer::new_from_bytes(b"not an MP4").unwrap();
+        let mut corrupt = AvFoundationPlayer::new_from_bytes(b"not an MP4").unwrap();
         let failed_file = private_file();
         corrupt.play();
         until(&ctx, &mut corrupt, State::Failed);
@@ -483,13 +480,15 @@ mod smoke {
             println!("Set EGUI_VIDEO_NATIVE_SMOKE_MP4 to the two-color H.264/AAC fixture; skipping playback checks.");
             return;
         };
-        #[cfg(feature = "native-frame-import")]
-        {
-            experimental_startup_retry(Path::new(&clip));
-            strict_import_rejects_fallback(Path::new(&clip));
-            reported_renderer_loss_stops_paused_playback(Path::new(&clip));
+        if let Some(tagged) = env::var_os("EGUI_VIDEO_NATIVE_SMOKE_TAGGED_MP4") {
+            let tagged = Path::new(&tagged);
+            experimental_startup_retry(tagged);
+            strict_import_rejects_fallback(tagged);
+            reported_renderer_loss_stops_paused_playback(tagged);
+        } else {
+            println!("Set EGUI_VIDEO_NATIVE_SMOKE_TAGGED_MP4 to the BT.709 two-color fixture for import fault tests");
         }
-        let mut player = NativePlayer::new_from_bytes(&fs::read(clip).unwrap()).unwrap();
+        let mut player = AvFoundationPlayer::new_from_bytes(&fs::read(clip).unwrap()).unwrap();
         let media_file = private_file();
         player.set_volume(0.4);
         player.set_muted(true); // no audible output in automation
@@ -559,7 +558,7 @@ mod smoke {
         println!("H.264/AAC: real decoded pixels, paused dedup, superseded exact seek, end/replay, clipped stop, drop and private temp lifetime: OK");
 
         if let Some(short) = env::var_os("EGUI_VIDEO_NATIVE_SMOKE_SHORT") {
-            let mut player = NativePlayer::new(short).unwrap();
+            let mut player = AvFoundationPlayer::new(short).unwrap();
             player.set_muted(true);
             player.play();
             // Deliberately slower than the entire clip, as can happen on a loaded UI.
@@ -606,7 +605,8 @@ mod smoke {
         }
 
         if let Some(unusable) = env::var_os("EGUI_VIDEO_NATIVE_SMOKE_UNUSABLE") {
-            let mut player = NativePlayer::new_from_bytes(&fs::read(unusable).unwrap()).unwrap();
+            let mut player =
+                AvFoundationPlayer::new_from_bytes(&fs::read(unusable).unwrap()).unwrap();
             let media_file = private_file();
             player.set_muted(true);
             player.play();
@@ -631,7 +631,8 @@ mod smoke {
         }
 
         if let Some(audio_only) = env::var_os("EGUI_VIDEO_NATIVE_SMOKE_AUDIO_ONLY") {
-            let mut player = NativePlayer::new_from_bytes(&fs::read(audio_only).unwrap()).unwrap();
+            let mut player =
+                AvFoundationPlayer::new_from_bytes(&fs::read(audio_only).unwrap()).unwrap();
             let media_file = private_file();
             player.set_muted(true);
             player.play();
@@ -647,7 +648,7 @@ mod smoke {
         }
 
         if let Some(portrait) = env::var_os("EGUI_VIDEO_NATIVE_SMOKE_PORTRAIT") {
-            let mut player = NativePlayer::new(Path::new(&portrait)).unwrap();
+            let mut player = AvFoundationPlayer::new(Path::new(&portrait)).unwrap();
             player.set_muted(true);
             player.play();
             let _ = video_color(&until(&ctx, &mut player, State::Playing));

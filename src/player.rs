@@ -17,7 +17,7 @@ pub trait VideoPlayer {
     fn seek(&mut self, seconds: f64) -> bool;
 }
 
-#[cfg(feature = "video-ffmpeg")]
+#[cfg(feature = "ffmpeg-linked")]
 impl VideoPlayer for crate::Player {
     fn ui(&mut self, ui: &mut egui::Ui, size: [f32; 2]) -> egui::Response {
         Self::ui(self, ui, size)
@@ -44,8 +44,8 @@ impl VideoPlayer for crate::Player {
     }
 }
 
-#[cfg(all(feature = "native-macos", target_os = "macos", target_arch = "aarch64"))]
-impl VideoPlayer for crate::NativePlayer {
+#[cfg(all(feature = "avfoundation", target_os = "macos", target_arch = "aarch64"))]
+impl VideoPlayer for crate::AvFoundationPlayer {
     fn ui(&mut self, ui: &mut egui::Ui, size: [f32; 2]) -> egui::Response {
         Self::ui(self, ui, size.into())
     }

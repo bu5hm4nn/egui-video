@@ -5,17 +5,21 @@ edition = "2021"
 default-run = "file-player"
 
 [features]
-default = ["ffmpeg", "glow"]
-ffmpeg = ["egui-video/video-ffmpeg", "dep:ffmpeg-next", "dep:sdl2", "dep:tracing-subscriber"]
+default = ["ffmpeg-linked", "glow"]
+ffmpeg-linked = ["egui-video/ffmpeg-linked", "dep:ffmpeg-next", "dep:sdl2", "dep:tracing-subscriber"]
 # Cargo cannot enable dependencies only when two features are selected. Include the
 # target-only import dependencies here; the renderer integration also requires wgpu.
-native-macos = ["egui-video/native-frame-import", "appkit", "dep:metal", "dep:libc", "dep:objc2-core-foundation", "dep:objc2-core-video", "dep:objc2-io-surface", "dep:objc2-metal"]
+avfoundation = ["egui-video/avfoundation", "appkit", "dep:metal", "dep:libc", "dep:objc2-core-foundation", "dep:objc2-core-video", "dep:objc2-io-surface", "dep:objc2-metal"]
 glow = ["eframe/glow"]
 wgpu = ["eframe/wgpu"]
-native-metal = ["native-macos", "wgpu"]
-gpu-glow = ["ffmpeg", "glow", "egui-video/gpu-glow"]
-feed-fixture = ["ffmpeg", "egui-video/from_bytes"]
-diagnostics = ["ffmpeg", "glow", "egui-video/diagnostics"]
+metal-import = ["avfoundation", "wgpu"]
+glow-yuv = ["ffmpeg-linked", "glow", "egui-video/glow-yuv"]
+feed-fixture = ["ffmpeg-linked", "egui-video/from_bytes"]
+diagnostics = ["ffmpeg-linked", "glow", "egui-video/diagnostics"]
+
+# Compatibility aliases for existing build scripts.
+ffmpeg = ["ffmpeg-linked"]
+gpu-glow = ["glow-yuv"]
 # Private driver; does not affect the interactive binary.
 screen-e2e = []
 appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:raw-window-handle"]
@@ -54,4 +58,4 @@ required-features = ["screen-e2e"]
 [[test]]
 name = "window_visibility"
 harness = false
-required-features = ["native-macos"]
+required-features = ["avfoundation"]

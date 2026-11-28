@@ -19,7 +19,7 @@ struct Trace {
     run: Mutex<Option<Run>>,
 }
 
-#[cfg_attr(not(feature = "gpu-glow"), allow(dead_code))]
+#[cfg_attr(not(feature = "glow-yuv"), allow(dead_code))]
 struct Run {
     started: Instant,
     period: Duration,
@@ -27,7 +27,7 @@ struct Run {
     previous_output: Option<Instant>,
     first_upload: bool,
     last_draw: Option<(u64, Instant)>,
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     last_widget: Option<(egui::ViewportId, u64)>,
     summary: Summary,
 }
@@ -45,7 +45,7 @@ struct Summary {
     max_upload: Duration,
     max_mailbox: Duration,
     max_draw_gap: Duration,
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     ui: ui_cadence::Summary,
 }
 
@@ -127,7 +127,7 @@ impl PlaybackTrace {
         });
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn replaced(&self, stamp: crate::ffmpeg::FrameStamp) {
         if self.enabled() {
             self.observe(Instant::now(), |run| {
@@ -139,8 +139,13 @@ impl PlaybackTrace {
         }
     }
 
-    #[cfg(feature = "gpu-glow")]
-    pub(crate) fn uploaded(&self, stamp: crate::ffmpeg::FrameStamp, cpu_time: Duration, allocated: bool) {
+    #[cfg(feature = "glow-yuv")]
+    pub(crate) fn uploaded(
+        &self,
+        stamp: crate::ffmpeg::FrameStamp,
+        cpu_time: Duration,
+        allocated: bool,
+    ) {
         if !self.enabled() {
             return;
         }
@@ -158,7 +163,7 @@ impl PlaybackTrace {
         });
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn drawn(&self, stamp: crate::ffmpeg::FrameStamp) {
         if !self.enabled() {
             return;
@@ -179,14 +184,14 @@ impl PlaybackTrace {
         });
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn install_ui_probe(ctx: &egui::Context) {
         if Self::requested() {
             ui_cadence::install(ctx);
         }
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn queued_for_glow(&self, ctx: &egui::Context) -> Option<ui_cadence::Queued> {
         if !self.enabled() {
             return None;
@@ -208,7 +213,7 @@ impl PlaybackTrace {
         Some(queued)
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn enter_glow(&self, queued: &ui_cadence::Queued) {
         let now = Instant::now();
         let pass = queued.timing();
@@ -249,7 +254,7 @@ impl Run {
             previous_output: None,
             first_upload: false,
             last_draw: None,
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             last_widget: None,
             summary: Summary::default(),
         }
@@ -283,7 +288,7 @@ impl fmt::Display for Summary {
         write!(f, "stutter: mailbox_replaced={} worker_over_budget={} worker_gaps={} upload_over_budget={} draw_gaps={} max_ms[decode_demux={:.2} prepare_publish={:.2} worker_gap={:.2} gl_upload_cpu={:.2} mailbox_wait={:.2} draw_gap={:.2}]",
             self.replaced, self.slow_worker, self.worker_gaps, self.slow_upload, self.draw_gaps,
             ms(self.max_decode), ms(self.max_publish_work), ms(self.max_worker_gap), ms(self.max_upload), ms(self.max_mailbox), ms(self.max_draw_gap))?;
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         if self.ui.queued != 0 || self.ui.callbacks != 0 {
             write!(f, " {}", self.ui)?;
         }
@@ -295,7 +300,7 @@ pub(crate) fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 pub(crate) mod ui_cadence {
     use super::*;
     use std::collections::HashMap;

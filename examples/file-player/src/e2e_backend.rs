@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-#[cfg(all(feature = "native-macos", feature = "wgpu"))]
+#[cfg(all(feature = "avfoundation", feature = "wgpu"))]
 #[derive(Clone, Copy, PartialEq)]
 enum MetalCase {
     Import,
@@ -13,14 +13,14 @@ enum MetalCase {
     MetadataRetry,
 }
 
-#[cfg(all(feature = "native-macos", feature = "wgpu"))]
+#[cfg(all(feature = "avfoundation", feature = "wgpu"))]
 struct Inject {
     metal: crate::native_metal::MetalVideo,
     case: MetalCase,
     switch: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
-#[cfg(all(feature = "native-macos", feature = "wgpu"))]
+#[cfg(all(feature = "avfoundation", feature = "wgpu"))]
 impl egui_video::NativeFrameImporter for Inject {
     fn import(
         &self,
@@ -51,27 +51,27 @@ impl egui_video::NativeFrameImporter for Inject {
     }
 }
 
-#[cfg(feature = "native-macos")]
+#[cfg(feature = "avfoundation")]
 pub struct Player {
-    native: egui_video::NativePlayer,
-    #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+    native: egui_video::AvFoundationPlayer,
+    #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
     metal: Option<crate::native_metal::MetalVideo>,
-    #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
     case: Option<MetalCase>,
-    #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
     switch: std::rc::Rc<std::cell::Cell<bool>>,
-    #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
     switching_from: Option<f64>,
 }
 
-#[cfg(feature = "native-macos")]
+#[cfg(feature = "avfoundation")]
 impl Player {
     pub fn new(_cc: &eframe::CreationContext<'_>, path: PathBuf) -> Result<Self, Error> {
-        let mut native = egui_video::NativePlayer::new(path)?;
+        let mut native = egui_video::AvFoundationPlayer::new(path)?;
         native.set_muted(true);
-        #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+        #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
         let switch = std::rc::Rc::new(std::cell::Cell::new(false));
-        #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+        #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
         let case = match std::env::var("EGUI_VIDEO_SCREEN_E2E_METAL").ok().as_deref() {
             Some("import") => Some(MetalCase::Import),
             Some("fallback") => Some(MetalCase::FrameFallback),
@@ -81,7 +81,7 @@ impl Player {
             None => None,
             Some(mode) => return Err(format!("unknown Metal test case: {mode}").into()),
         };
-        #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+        #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
         let (native, metal) = if let Some(case) = case {
             let metal = crate::native_metal::MetalVideo::new(
                 _cc.wgpu_render_state.as_ref(),
@@ -98,19 +98,19 @@ impl Player {
         };
         Ok(Self {
             native,
-            #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+            #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
             metal,
-            #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+            #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
             case,
-            #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+            #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
             switch,
-            #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+            #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
             switching_from: None,
         })
     }
 
     pub fn begin_update(&self, _ctx: &egui::Context) {
-        #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+        #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
         if let Some(metal) = &self.metal {
             metal.poll(_ctx);
         }
@@ -129,12 +129,12 @@ impl Player {
         // Keep image-oracle captures free of controls; the UI overlay is tested separately.
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         self.native.paint_at(ui, rect);
-        #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+        #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
         if let Some(metal) = &self.metal {
             metal.wake_for_retirement(ui.ctx());
         }
     }
-    #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
     pub fn force_output_retry(&mut self) -> bool {
         let stats = self.native.frame_stats();
         if self.case != Some(MetalCase::Transition)
@@ -142,7 +142,7 @@ impl Player {
             || stats.imported == 0
             || stats.cpu != 0
             || stats.output_retries != 0
-            || self.native.state() != egui_video::NativePlaybackState::Playing
+            || self.native.state() != egui_video::AvFoundationPlaybackState::Playing
         {
             return false;
         }
@@ -155,7 +155,7 @@ impl Player {
     }
 
     pub fn status(&mut self) -> (String, Option<f64>, bool) {
-        #[cfg(all(feature = "native-macos", feature = "wgpu"))]
+        #[cfg(all(feature = "avfoundation", feature = "wgpu"))]
         if let (Some(metal), Some(case)) = (&self.metal, self.case) {
             let stats = self.native.frame_stats();
             let picture = self.native.aspect_ratio().is_some();
@@ -166,7 +166,7 @@ impl Player {
                     .position()
                     .is_some_and(|after| (before..before + 2.0).contains(&after));
                 if !clock_ok
-                    || state != egui_video::NativePlaybackState::Playing
+                    || state != egui_video::AvFoundationPlaybackState::Playing
                     || !self.native.is_muted()
                 {
                     eprintln!("native-video e2e clock/state: before={before:?} after={:?} state={state:?} counters={stats:?}", self.native.position());
@@ -209,10 +209,11 @@ impl Player {
                         || stats.output_retries != 0
                 }
                 MetalCase::StartupRetry | MetalCase::MetadataRetry => {
+                    let retries = u64::from(case == MetalCase::StartupRetry);
                     stats.imported != 0
                         || stats.cpu == 0
                         || stats.cpu != stats.fallback
-                        || stats.output_retries != 1
+                        || stats.output_retries != retries
                 }
                 MetalCase::Transition => {
                     stats.imported == 0
@@ -227,7 +228,7 @@ impl Player {
                 metal.print_diagnostics();
                 return ("Failed".into(), None, false);
             }
-            if self.native.state() == egui_video::NativePlaybackState::Stopped
+            if self.native.state() == egui_video::AvFoundationPlaybackState::Stopped
                 && metal.has_live_frames()
             {
                 // The clipped stop retires in the following update. Wait for its
@@ -243,10 +244,10 @@ impl Player {
     }
 }
 
-#[cfg(all(not(feature = "native-macos"), feature = "ffmpeg"))]
+#[cfg(all(not(feature = "avfoundation"), feature = "ffmpeg-linked"))]
 pub struct Player(egui_video::Player);
 
-#[cfg(all(not(feature = "native-macos"), feature = "ffmpeg"))]
+#[cfg(all(not(feature = "avfoundation"), feature = "ffmpeg-linked"))]
 impl Player {
     pub fn new(cc: &eframe::CreationContext<'_>, path: PathBuf) -> Result<Self, Error> {
         ffmpeg_next::init()?;
@@ -261,12 +262,7 @@ impl Player {
     pub fn begin_update(&self, _: &egui::Context) {}
 
     pub fn play(&mut self) {
-        use egui_video::PlayerState::*;
-        match self.0.player_state.get_updated() {
-            Paused => self.0.unpause(),
-            Stopped | EndOfFile => self.0.start(),
-            _ => (),
-        }
+        egui_video::VideoPlayer::play(&mut self.0);
     }
     pub fn pause(&mut self) {
         self.0.pause();
@@ -297,5 +293,5 @@ impl Player {
     }
 }
 
-#[cfg(not(any(feature = "native-macos", feature = "ffmpeg")))]
-compile_error!("Enable `ffmpeg` or `native-macos` for file-player-e2e");
+#[cfg(not(any(feature = "avfoundation", feature = "ffmpeg-linked")))]
+compile_error!("Enable `ffmpeg-linked` or `avfoundation` for file-player-e2e");

@@ -42,11 +42,11 @@ pub(crate) struct Benchmark {
     decode: Samples,
     output: Samples,
     worker: Samples,
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     delivery: Delivery,
 }
 
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 #[derive(Default)]
 struct Delivery {
     overwritten: u64,
@@ -79,7 +79,7 @@ impl Benchmark {
             decode: Samples::default(),
             output: Samples::default(),
             worker: Samples::default(),
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             delivery: Delivery::default(),
         }
     }
@@ -107,14 +107,14 @@ impl Benchmark {
         }
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn overwritten(&mut self, stamp: crate::ffmpeg::FrameStamp) {
         if self.includes(stamp.media_ms) {
             self.delivery.overwritten += 1;
         }
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn uploaded(&mut self, stamp: crate::ffmpeg::FrameStamp, elapsed: Duration) {
         if self.includes(stamp.media_ms) {
             self.delivery.upload.push(elapsed);
@@ -124,7 +124,7 @@ impl Benchmark {
         }
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(crate) fn drawn(&mut self, stamp: crate::ffmpeg::FrameStamp) {
         if self.includes(stamp.media_ms) && self.delivery.last_drawn != Some(stamp.sequence) {
             self.delivery.drawn += 1;
@@ -147,7 +147,7 @@ impl Benchmark {
             ),
             ("worker through publication", self.worker.summarize()),
         ];
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         let stages = stages
             .into_iter()
             .chain([
@@ -170,10 +170,10 @@ impl Benchmark {
             decoded: self.decoded,
             overruns: self.overruns,
             stages,
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             gpu_delivery: (self.delivery.drawn > 0 || self.delivery.overwritten > 0)
                 .then_some((self.delivery.overwritten, self.delivery.drawn)),
-            #[cfg(not(feature = "gpu-glow"))]
+            #[cfg(not(feature = "glow-yuv"))]
             gpu_delivery: None,
         })
     }

@@ -1,4 +1,4 @@
-use super::{error, NativeVideoError};
+use super::{error, AvFoundationError};
 use egui::{epaint::Vertex, pos2, vec2, Color32, ColorImage, Mesh, Pos2, Rect, TextureId, Vec2};
 use objc2_core_video::*;
 
@@ -83,7 +83,7 @@ impl Drop for LockedBuffer<'_> {
 
 pub(super) fn bgra_layout(
     pixel: &CVPixelBuffer,
-) -> Result<(usize, usize, usize), NativeVideoError> {
+) -> Result<(usize, usize, usize), AvFoundationError> {
     if CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_32BGRA
         || CVPixelBufferIsPlanar(pixel)
     {
@@ -102,7 +102,7 @@ pub(super) fn convert(
     pixel: &CVPixelBuffer,
     transform: Transform,
     max_side: usize,
-) -> Result<(ColorImage, Geometry), NativeVideoError> {
+) -> Result<(ColorImage, Geometry), AvFoundationError> {
     let (width, height, stride) = bgra_layout(pixel)?;
     let geometry = geometry(pixel, transform)?;
 
@@ -128,7 +128,7 @@ pub(super) fn convert(
 pub(super) fn geometry(
     pixel: &CVPixelBuffer,
     transform: Transform,
-) -> Result<Geometry, NativeVideoError> {
+) -> Result<Geometry, AvFoundationError> {
     let width = CVPixelBufferGetWidth(pixel);
     let height = CVPixelBufferGetHeight(pixel);
     let display = CVImageBufferGetDisplaySize(pixel);

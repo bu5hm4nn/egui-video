@@ -2,7 +2,6 @@
 
 mod controls;
 mod frame;
-#[cfg(feature = "native-frame-import")]
 mod parity;
 mod playback;
 mod session;
@@ -19,22 +18,22 @@ use std::{
 
 /// A native playback error suitable for displaying alongside the host's fallback link.
 #[derive(Debug)]
-pub struct NativeVideoError(String);
+pub struct AvFoundationError(String);
 
-impl fmt::Display for NativeVideoError {
+impl fmt::Display for AvFoundationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
-impl std::error::Error for NativeVideoError {}
+impl std::error::Error for AvFoundationError {}
 
-fn error(message: impl Into<String>) -> NativeVideoError {
-    NativeVideoError(message.into())
+fn error(message: impl Into<String>) -> AvFoundationError {
+    AvFoundationError(message.into())
 }
 
-/// The current state of a [`NativePlayer`], updated when the visible player is painted.
+/// The current state of a [`AvFoundationPlayer`], updated when the visible player is painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NativePlaybackState {
+pub enum AvFoundationPlaybackState {
     /// No attached player or video texture.
     Stopped,
     /// Opening the local file and waiting for the first frame.
@@ -53,14 +52,12 @@ pub enum NativePlaybackState {
 
 // Private, opt-in plumbing for file-player. A lease identifies an egui User texture and
 // the renderer owns registration, retirement and any GPU synchronization behind it.
-#[cfg(feature = "native-frame-import")]
 /// An owned registration of an externally provided egui texture.
 pub trait NativeFrameTexture {
     /// User texture ID; the lease must defer external storage reuse until GPU completion.
     fn id(&self) -> egui::TextureId;
 }
 
-#[cfg(feature = "native-frame-import")]
 /// Main-thread hook for the file-player experiment.
 pub trait NativeFrameImporter {
     /// Import a fresh frame that passed the library's BGRA parity preflight.
@@ -83,7 +80,6 @@ pub trait NativeFrameImporter {
     }
 }
 
-#[cfg(feature = "native-frame-import")]
 /// Decision from the private renderer integration.
 pub enum NativeFrameImport {
     /// Successfully registered the external picture.
@@ -96,7 +92,6 @@ pub enum NativeFrameImport {
     RendererUnavailable(&'static str),
 }
 
-#[cfg(feature = "native-frame-import")]
 #[derive(Clone, Copy, Debug, Default)]
 /// Frame decisions since the start of the current session. Not compositor counters.
 pub struct NativeFrameStats {
@@ -121,41 +116,39 @@ pub struct NativeFrameStats {
 /// Use [`Self::ui`] or [`Self::paint_at`] each visible UI pass. Both stop the player when
 /// the video rectangle is fully clipped. If the host *omits* the widget (collapsed, hidden,
 /// virtualized, etc.), it must call [`Self::stop`] or drop the player itself.
-pub struct NativePlayer {
+pub struct AvFoundationPlayer {
     mtm: MainThreadMarker,
     path: PathBuf,
     session: Option<Session>,
     #[cfg(feature = "from_bytes")]
     temp_file: Option<tempfile::NamedTempFile>,
-    state: NativePlaybackState,
+    state: AvFoundationPlaybackState,
     wants_playing: bool,
     awaiting_frame: Option<FrameWait>,
     first_poll: Option<Instant>,
     display: VideoDisplay,
-    #[cfg(feature = "native-frame-import")]
     importer: Option<std::rc::Rc<dyn NativeFrameImporter>>,
-    #[cfg(feature = "native-frame-import")]
     require_import: bool,
     volume: f32,
     muted: bool,
     scrub: Option<f64>,
     queued_overlay_seek: Option<f64>,
-    pending_error: Option<NativeVideoError>,
+    pending_error: Option<AvFoundationError>,
 }
 
-impl NativePlayer {
+impl AvFoundationPlayer {
     /// Prepare a local, downloaded file. Does not attach AVPlayer or start playback yet.
     /// Call on the macOS main thread. The caller must keep the file available for the
     /// player's lifetime, including across stops/replays. URLs are not accepted.
-    pub fn new(path: impl AsRef<Path>) -> Result<Self, NativeVideoError> {
+    pub fn new(path: impl AsRef<Path>) -> Result<Self, AvFoundationError> {
         let mtm = MainThreadMarker::new()
-            .ok_or_else(|| error("NativePlayer must be created on the macOS main thread"))?;
+            .ok_or_else(|| error("AvFoundationPlayer must be created on the macOS main thread"))?;
         let path = path
             .as_ref()
             .canonicalize()
             .map_err(|e| error(format!("Cannot open local video file: {e}")))?;
         if !path.is_file() {
-            return Err(error("NativePlayer requires a local regular file"));
+            return Err(error("AvFoundationPlayer requires a local regular file"));
         }
         Ok(Self {
             mtm,
@@ -163,14 +156,12 @@ impl NativePlayer {
             session: None,
             #[cfg(feature = "from_bytes")]
             temp_file: None,
-            state: NativePlaybackState::Stopped,
+            state: AvFoundationPlaybackState::Stopped,
             wants_playing: false,
             awaiting_frame: None,
             first_poll: None,
             display: VideoDisplay::default(),
-            #[cfg(feature = "native-frame-import")]
             importer: None,
-            #[cfg(feature = "native-frame-import")]
             require_import: false,
             volume: 1.0,
             muted: false,
@@ -181,7 +172,6 @@ impl NativePlayer {
     }
 
     /// File-player experiment. Set only before `play()` on a freshly created player.
-    #[cfg(feature = "native-frame-import")]
     #[doc(hidden)]
     pub fn with_frame_importer(mut self, importer: std::rc::Rc<dyn NativeFrameImporter>) -> Self {
         assert!(self.session.is_none());
@@ -189,14 +179,12 @@ impl NativePlayer {
         self
     }
 
-    #[cfg(feature = "native-frame-import")]
     #[doc(hidden)]
     pub fn frame_stats(&self) -> NativeFrameStats {
         self.display.stats
     }
 
     /// Benchmark only: fail playback rather than converting on the CPU.
-    #[cfg(feature = "native-frame-import")]
     #[doc(hidden)]
     pub fn require_frame_import(mut self) -> Self {
         assert!(self.session.is_none() && self.importer.is_some());
@@ -208,10 +196,10 @@ impl NativePlayer {
     /// or drop. The file is retained across `stop` so the same player can be replayed.
     /// Available with `from_bytes`; use `new` if the host already has a suitable local file.
     #[cfg(feature = "from_bytes")]
-    pub fn new_from_bytes(bytes: &[u8]) -> Result<Self, NativeVideoError> {
+    pub fn new_from_bytes(bytes: &[u8]) -> Result<Self, AvFoundationError> {
         use std::io::Write;
         MainThreadMarker::new()
-            .ok_or_else(|| error("NativePlayer must be created on the macOS main thread"))?;
+            .ok_or_else(|| error("AvFoundationPlayer must be created on the macOS main thread"))?;
         let mut file = tempfile::Builder::new()
             .prefix("egui-video-")
             .suffix(".mp4")
@@ -227,7 +215,7 @@ impl NativePlayer {
     /// Start, resume, or replay. A failed player is terminal and will not retry.
     /// Call from the visible UI, then continue painting to drive frame delivery.
     pub fn play(&mut self) {
-        if self.state == NativePlaybackState::Failed {
+        if self.state == AvFoundationPlaybackState::Failed {
             return;
         }
         self.wants_playing = true;
@@ -235,7 +223,7 @@ impl NativePlayer {
             wait.set_playing(true, Instant::now());
         }
         match self.state {
-            NativePlaybackState::Stopped | NativePlaybackState::Ended => {
+            AvFoundationPlaybackState::Stopped | AvFoundationPlaybackState::Ended => {
                 // A new timeline for replay; no retained end texture or pending callbacks.
                 self.release_session();
                 match autoreleasepool(|_| {
@@ -244,22 +232,20 @@ impl NativePlayer {
                         self.mtm,
                         self.volume,
                         self.muted,
-                        #[cfg(feature = "native-frame-import")]
                         self.importer.is_some(),
-                        #[cfg(feature = "native-frame-import")]
                         self.require_import,
                     )
                 }) {
                     Ok(session) => {
                         self.session = Some(session);
-                        self.state = NativePlaybackState::Loading;
+                        self.state = AvFoundationPlaybackState::Loading;
                         self.awaiting_frame = Some(FrameWait::startup(Instant::now()));
                     }
                     Err(err) => self.fail(err),
                 }
             }
-            NativePlaybackState::Paused => {
-                self.state = NativePlaybackState::Playing;
+            AvFoundationPlaybackState::Paused => {
+                self.state = AvFoundationPlaybackState::Playing;
                 if let Some(session) = &mut self.session {
                     session.wants_playing(true);
                 }
@@ -279,8 +265,8 @@ impl NativePlayer {
         if let Some(session) = &mut self.session {
             session.wants_playing(false);
         }
-        if self.state == NativePlaybackState::Playing {
-            self.state = NativePlaybackState::Paused;
+        if self.state == AvFoundationPlaybackState::Playing {
+            self.state = AvFoundationPlaybackState::Paused;
         }
     }
 
@@ -289,8 +275,8 @@ impl NativePlayer {
     pub fn stop(&mut self) {
         self.wants_playing = false;
         self.release_session();
-        if self.state != NativePlaybackState::Failed {
-            self.state = NativePlaybackState::Stopped;
+        if self.state != AvFoundationPlaybackState::Failed {
+            self.state = AvFoundationPlaybackState::Stopped;
         }
     }
 
@@ -300,9 +286,9 @@ impl NativePlayer {
         if !seconds.is_finite()
             || matches!(
                 self.state,
-                NativePlaybackState::Stopped
-                    | NativePlaybackState::Loading
-                    | NativePlaybackState::Failed
+                AvFoundationPlaybackState::Stopped
+                    | AvFoundationPlaybackState::Loading
+                    | AvFoundationPlaybackState::Failed
             )
         {
             return false;
@@ -312,14 +298,14 @@ impl NativePlayer {
         };
         let session = self.session.as_mut().unwrap();
         autoreleasepool(|_| session.seek(seconds.clamp(0.0, duration), seconds >= duration));
-        self.state = NativePlaybackState::Seeking;
+        self.state = AvFoundationPlaybackState::Seeking;
         self.awaiting_frame = Some(FrameWait::Required(Instant::now()));
         self.display.blank();
         true
     }
 
-    /// Current playback state. See [`NativePlaybackState`].
-    pub fn state(&self) -> NativePlaybackState {
+    /// Current playback state. See [`AvFoundationPlaybackState`].
+    pub fn state(&self) -> AvFoundationPlaybackState {
         self.state
     }
 
@@ -370,7 +356,7 @@ impl NativePlayer {
     /// Take the terminal playback error once. No logging, remote loading, or backend
     /// fallback is performed. The host can persist/display the error and offer its link.
     /// Construction errors are returned directly instead.
-    pub fn take_error(&mut self) -> Option<NativeVideoError> {
+    pub fn take_error(&mut self) -> Option<AvFoundationError> {
         self.pending_error.take()
     }
 
@@ -433,18 +419,18 @@ impl NativePlayer {
         self.queued_overlay_seek = None;
     }
 
-    fn fail(&mut self, err: NativeVideoError) {
+    fn fail(&mut self, err: AvFoundationError) {
         self.stop();
         #[cfg(feature = "from_bytes")]
         {
             self.temp_file = None;
         }
-        self.state = NativePlaybackState::Failed;
+        self.state = AvFoundationPlaybackState::Failed;
         self.pending_error = Some(err);
     }
 }
 
-impl Drop for NativePlayer {
+impl Drop for AvFoundationPlayer {
     fn drop(&mut self) {
         self.stop();
     }

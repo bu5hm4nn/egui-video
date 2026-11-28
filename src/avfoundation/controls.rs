@@ -1,8 +1,8 @@
 //! AVPlayer adapter for the shared playback overlay.
-use super::{NativePlaybackState as State, NativePlayer};
+use super::{AvFoundationPlaybackState as State, AvFoundationPlayer};
 use crate::overlay::Controls;
 
-impl NativePlayer {
+impl AvFoundationPlayer {
     pub(super) fn apply_queued_overlay_seek(&mut self) {
         if !matches!(self.state, State::Loading | State::Stopped | State::Failed) {
             if let Some(fraction) = self.queued_overlay_seek.take() {
@@ -14,7 +14,7 @@ impl NativePlayer {
     }
 }
 
-impl Controls for NativePlayer {
+impl Controls for AvFoundationPlayer {
     fn toggle_playback(&mut self) {
         if self.wants_playing {
             self.pause();

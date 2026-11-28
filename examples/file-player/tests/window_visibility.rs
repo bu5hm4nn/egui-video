@@ -13,7 +13,7 @@ fn main() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn test_hidden_notification() {
     use eframe::egui;
-    use egui_video::{NativePlaybackState as State, NativePlayer};
+    use egui_video::{AvFoundationPlaybackState as State, AvFoundationPlayer};
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindowStyleMask};
     use objc2_app_kit::{NSWindow, NSWindowDidMiniaturizeNotification};
@@ -49,7 +49,7 @@ fn test_hidden_notification() {
     let visibility = WindowVisibility::observe(window.clone(), player.clone(), ctx, mtm);
     assert!(!window.isVisible());
     assert!(!visibility.can_paint()); // Empty startup does not require a player.
-    let mut video = NativePlayer::new(clip).unwrap();
+    let mut video = AvFoundationPlayer::new(clip).unwrap();
     video.set_muted(true);
     video.play();
     assert_eq!(video.state(), State::Loading);

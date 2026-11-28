@@ -1,6 +1,6 @@
 use crate::{
-    cli::Renderer,
-    ffmpeg::{draw_video, effective_renderer},
+    cli::VideoTexture,
+    ffmpeg::{draw_video, effective_video_texture},
 };
 use eframe::{
     egui,
@@ -28,7 +28,7 @@ pub struct Benchmark {
     window: Range<i64>,
     eof: Option<Instant>,
     last_geometry: Option<Geometry>,
-    last_renderer: Option<&'static str>,
+    last_video_texture: Option<&'static str>,
     outcome: Outcome,
     finished: bool,
 }
@@ -54,7 +54,7 @@ fn pixel_span(rect: Rect, scale: f32) -> [i32; 2] {
     ]
 }
 
-pub fn print_context(gl: &glow::Context, requested: Renderer, window: &Range<i64>) {
+pub fn print_context(gl: &glow::Context, requested: VideoTexture, window: &Range<i64>) {
     // SAFETY: Called only during eframe app creation with this Glow context current.
     let (vendor, renderer, version, glsl, ffmpeg) = unsafe {
         (
@@ -90,7 +90,7 @@ impl Benchmark {
             window,
             eof: None,
             last_geometry: None,
-            last_renderer: None,
+            last_video_texture: None,
             outcome,
             finished: false,
         }
@@ -121,10 +121,10 @@ impl Benchmark {
             );
             self.last_geometry = Some(geometry);
         }
-        let effective = effective_renderer(player);
-        if self.last_renderer != Some(effective) {
+        let effective = effective_video_texture(player);
+        if self.last_video_texture != Some(effective) {
             println!("Benchmark effective video mode: {effective}");
-            self.last_renderer = Some(effective);
+            self.last_video_texture = Some(effective);
         }
         if let Some(report) = player.take_benchmark() {
             println!("Benchmark result (effective={effective}):\n{report}");

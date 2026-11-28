@@ -18,14 +18,16 @@ authors = ["n00kii", "bu5hm4nn"]
 
 [features]
 default = []
-video-ffmpeg = ["dep:ffmpeg-next", "dep:sdl2", "dep:anyhow", "dep:timer", "dep:chrono", "dep:ringbuf", "dep:parking_lot", "dep:itertools"]
+ffmpeg-linked = ["dep:ffmpeg-next", "dep:sdl2", "dep:anyhow", "dep:timer", "dep:chrono", "dep:ringbuf", "dep:parking_lot", "dep:itertools"]
 from_bytes = ["dep:tempfile"]
-gpu-glow = ["video-ffmpeg", "dep:egui_glow"]
-diagnostics = ["video-ffmpeg", "dep:libc"]
-native-macos = ["dep:block2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-foundation"]
+glow-yuv = ["ffmpeg-linked", "dep:egui_glow"]
+# Instrument FFmpeg when selected, without enabling a playback backend.
+diagnostics = ["dep:libc"]
+avfoundation = ["dep:block2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-foundation"]
 
-# Private hook for the file-player experiment; no renderer dependency in the library.
-native-frame-import = ["native-macos", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "objc2-core-media/CMFormatDescription", "objc2-core-video/CVPixelFormatDescription"]
+# Compatibility aliases for existing hosts and build scripts.
+video-ffmpeg = ["ffmpeg-linked"]
+gpu-glow = ["glow-yuv"]
 
 [workspace.dependencies]
 egui = { git = "https://github.com/mikedilger/egui", rev = "20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78", features = [ "default" ] }
@@ -54,8 +56,8 @@ objc2 = { version = "0.6.5", optional = true }
 objc2-av-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "AVAsset", "AVAssetTrack", "AVAssetTrackSegment", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "block2", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CGColorSpace"] }
-objc2-core-media = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CMTime", "CMTimeRange", "objc2"] }
-objc2-core-video = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "objc2", "objc2-core-graphics"] }
+objc2-core-media = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CMFormatDescription", "CMTime", "CMTimeRange", "objc2"] }
+objc2-core-video = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelFormatDescription", "CVReturn", "objc2", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3.2", default-features = false, optional = true, features = ["std", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSValue", "block2", "objc2-core-foundation"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -70,4 +72,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [[test]]
 name = "native_smoke"
 harness = false
-required-features = ["native-macos", "from_bytes"]
+required-features = ["avfoundation", "from_bytes"]

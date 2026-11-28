@@ -245,7 +245,7 @@ impl VideoStreamer {
         }
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(super) fn publish_glow(
         &mut self,
         handoff: &Mutex<Handoff>,
@@ -296,7 +296,7 @@ impl VideoStreamer {
         }
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     pub(super) fn apply_glow_failure(
         &mut self,
         handoff: &Mutex<Handoff>,

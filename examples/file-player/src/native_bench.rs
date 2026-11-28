@@ -1,7 +1,7 @@
 //! Real-window file-player benchmark. Counts update decisions, not display presents.
 use eframe::egui_wgpu::RenderState;
 use egui::{pos2, Context, Pos2, Vec2, ViewportCommand};
-use egui_video::{NativeFrameStats, NativePlaybackState, NativePlayer};
+use egui_video::{AvFoundationPlaybackState, AvFoundationPlayer, NativeFrameStats};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -77,7 +77,7 @@ pub(crate) enum Motion {
 
 struct Sample {
     now: Instant,
-    state: NativePlaybackState,
+    state: AvFoundationPlaybackState,
     media: Option<f64>,
     frames: NativeFrameStats,
 }
@@ -100,7 +100,7 @@ pub(crate) struct Benchmark {
     outcome: Rc<Cell<bool>>,
     finished: bool,
     hidden_passes: u64,
-    last_playback: Option<(NativePlaybackState, Option<f64>)>,
+    last_playback: Option<(AvFoundationPlaybackState, Option<f64>)>,
 }
 
 impl Benchmark {
@@ -160,7 +160,7 @@ impl Benchmark {
     pub(crate) fn sample(
         &mut self,
         ctx: &Context,
-        player: &NativePlayer,
+        player: &AvFoundationPlayer,
         metal: bool,
         importer: bool,
     ) -> bool {
@@ -215,8 +215,8 @@ impl Benchmark {
         }
         let previous = std::mem::replace(&mut self.last, current);
         match state {
-            NativePlaybackState::Stopped if self.boundary.is_none() => return false,
-            NativePlaybackState::Loading | NativePlaybackState::Playing => (),
+            AvFoundationPlaybackState::Stopped if self.boundary.is_none() => return false,
+            AvFoundationPlaybackState::Loading | AvFoundationPlaybackState::Playing => (),
             _ => {
                 self.fail(ctx, &format!("unexpected playback state {state:?}"));
                 return true;
@@ -378,7 +378,7 @@ mod tests {
                     &ctx,
                     Sample {
                         now: start + Duration::from_secs(seconds),
-                        state: NativePlaybackState::Playing,
+                        state: AvFoundationPlaybackState::Playing,
                         media: Some(media),
                         frames: NativeFrameStats {
                             imported,
@@ -412,7 +412,7 @@ mod tests {
                 &ctx,
                 Sample {
                     now: bench.created,
-                    state: NativePlaybackState::Loading,
+                    state: AvFoundationPlaybackState::Loading,
                     media,
                     frames: NativeFrameStats {
                         output_retries: 1,

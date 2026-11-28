@@ -1,14 +1,14 @@
 # Apple Silicon file-player: AVFoundation BGRA → Metal → wgpu
 
-On `aarch64-apple-darwin`, `file-player` with `native-macos,wgpu` supports opt-in Metal import via `--native-texture=metal`. CPU textures remain the default. `native-metal` is shorthand for those features. Normal playback retains automatic CPU fallback, and `--native-texture=cpu` forces CPU textures. Glow still uses CPU textures for native video; other operating systems and Intel Macs do not enable this importer. This integration is for `file-player` only: `egui-video` hosts still own renderer integration via the unstable `native-frame-import` bridge. The egui pin and the example's default FFmpeg + Glow build are unchanged.
+On `aarch64-apple-darwin`, `file-player` with `avfoundation,wgpu` tries Metal import by default when wgpu is selected. `--video-texture=metal-import` explicitly selects it. `metal-import` is shorthand for those features. Normal playback retains automatic CPU fallback, and `--video-texture=cpu` forces CPU textures. Glow still uses CPU textures for native video; other operating systems and Intel Macs do not enable this importer. This integration is for `file-player` only: `egui-video` hosts still own renderer integration via the unstable frame import hook included in `avfoundation`. Without an installed importer, playback uses CPU textures. The egui pin and the example's default FFmpeg + Glow build are unchanged.
 
 ```sh
 cargo build --release -p file-player --bin file-player --no-default-features \
-  --features native-metal --target aarch64-apple-darwin
+  --features metal-import --target aarch64-apple-darwin
 B=target/aarch64-apple-darwin/release/file-player
 M=tests/video03/media/photojoseph-sync-5994-hd.mov
-"$B" --native-texture=metal "$M" # explicitly selects Metal import
-"$B" --native-texture=cpu "$M"    # ordinary native texture and AVFoundation BGRA output
+"$B" --video-texture=metal-import "$M" # explicitly selects Metal import
+"$B" --video-texture=cpu "$M"    # ordinary native texture and AVFoundation BGRA output
 ```
 
 What is avoided: the **application's** CPU BGRA→RGBA pixel traversal, egui `ColorImage`, and wgpu upload for a successfully imported frame. The Metal texture aliases the CVPixelBuffer's IOSurface; import does not copy pixels, lock its base address, or read back. AVFoundation is **still asked for BGRA** and can convert/copy upstream. This is neither NV12 import nor evidence of decoder-to-display zero-copy, hardware decode, lower GPU busy time, or lower system-wide memory use.
@@ -34,9 +34,9 @@ D=$(mktemp -d)
 shasum -a 256 "$B" > "$D/binary.sha256"
 for case in static motion; do
   for rep in 1 2; do
-    for path in cpu metal; do
+    for path in cpu metal-import; do
       sleep 1
-      /usr/bin/time -l "$B" --native-bench="$case" --native-texture="$path" "$M" \
+      /usr/bin/time -l "$B" --avfoundation-bench="$case" --video-texture="$path" "$M" \
         > "$D/$case-$rep-$path.log" 2>&1 || echo "failed: $case-$rep-$path ($?)"
     done
   done
@@ -53,8 +53,8 @@ The player starts at zero for warm-up. The benchmark counts successful CPU textu
 ## VIDEO-04 slice evidence
 
 - On the local M1 Max, macOS 26.7.1, SDK 27.2, `CGPreflight` passed without prompting. During development the window-only run passed all ten generated cases (landscape and portrait × CPU, actual Metal, same-frame dimension fallback, silent experimental startup, injected incompatibility after capturing an actual import). Both transitions resumed on CPU and drained old Metal leases, then passed phase advance, pause, paused seek, partial clipping and fully clipped stop. The same run passed changing-pixel checks on the three local BBB files on ordinary CPU and on the metadata-triggered CPU replacement path. The motion-based real-media oracle did not detect enough change in the sync clip even on CPU; the runner now compares captured interior RGB values at the same paused seek on that clip, and also directly compares generated-fixture CPU and Metal/fallback samples. This **extended** live run could not be started after the console locked (preflight exit 77; no capture or prompt). The explicit BT.709 HEVC clip was inspected via AVFoundation + Core Video/Metal without capture, but its final live CPU/Metal comparison remains outstanding.
-- Headless coverage includes decoded attachment type/value checks (opacity, required BT.709, PQ, RGB range, aperture, non-BGRA), rotated/reflected and invalid geometry, and Metal flip/clean-coordinate rejection. The feature-enabled smoke test suppresses experimental pulls, then confirms CPU-only H.264/AAC output, nonzero time, unchanged mute/volume, and a paused seek without a second renegotiation. The graphical injections model failures; they are not reproduction of a firmware/decoder outage or capture of audio. See `target/video04/` for local logs.
-- Final offline checks: `egui-video` tests with `native-frame-import,from_bytes` (12 units plus smoke) and `native-macos,from_bytes` (10 units plus smoke), using the fixtures in [native-macos.md](native-macos.md); `file-player` bin tests with `native-metal,screen-e2e` (mapping and existing benchmark tests); `window_visibility` with `native-metal` (AppKit notification, not real minimize); checks for `native-macos,glow`, `native-macos,wgpu`, `native-metal,screen-e2e`; arm64 release E2E build; Swift `run.sh --self-test`; rust-analyzer LSP with Metal/screen-E2E/byte loading (23/23 files, flycheck complete, no diagnostics of warning or higher); `git diff --check` and shell syntax. Cargo still reports existing transitive `block` future incompatibility.
+- Headless coverage includes decoded attachment type/value checks (opacity, required BT.709, PQ, RGB range, aperture, non-BGRA), rotated/reflected and invalid geometry, and Metal flip/clean-coordinate rejection. The import smoke test suppresses experimental pulls, then confirms CPU-only H.264/AAC output, nonzero time, unchanged mute/volume, and a paused seek without a second renegotiation. The graphical injections model failures; they are not reproduction of a firmware/decoder outage or capture of audio. See `target/video04/` for local logs.
+- Final offline checks: `egui-video` tests with and without the then-separate frame import gate (12 and 10 units, respectively, plus smoke), using the [AVFoundation playback fixtures](native-macos.md); `file-player` bin tests with `metal-import,screen-e2e` (mapping and existing benchmark tests); `window_visibility` with `metal-import` (AppKit notification, not real minimize); checks for `avfoundation,glow`, `avfoundation,wgpu`, `metal-import,screen-e2e`; arm64 release E2E build; Swift `run.sh --self-test`; rust-analyzer LSP with Metal/screen-E2E/byte loading (23/23 files, flycheck complete, no diagnostics of warning or higher); `git diff --check` and shell syntax. Cargo still reports existing transitive `block` future incompatibility.
 - These checks are historical. See the sections below for the later live parity, lifecycle, device-loss injection and benchmark evidence. The older untagged BBB results do not validate the current allowlist.
 
 ## Current allowlist: live parity and tagged benchmarks
@@ -97,7 +97,7 @@ One UHD60 Metal run issued all 160 commands and delivered 43.2 updates/s at 28.1
 
 ```sh
 cargo build --offline --release -p file-player --no-default-features \
-  --features native-metal,screen-e2e --bin file-player-e2e
+  --features metal-import,screen-e2e --bin file-player-e2e
 ./target/release/file-player-e2e target/video04/tagged/1080p60-bt709.mp4 --metal-lifecycle
 ```
 
@@ -122,7 +122,7 @@ All passing runs kept real-time media speed; strict Metal never fell back. The r
 
 ### Window-capture cadence probe
 
-The opt-in Swift helper accepts `--cadence WORK_DIR FILE_PLAYER_E2E TAGGED_CLIP`. Build the helper from `tests/video03/*.swift` and use the `native-metal,screen-e2e` binary from the lifecycle check. It captures only the identified test window, at a requested maximum of 60 samples/s, without audio or persisted images. It reports complete samples, decoded frame ordinals, repeats, and gaps in the observed ordinals. Use the [tagged all-intra fixture](../tests/video03/cadence-fixture.md), not ordinary footage.
+The opt-in Swift helper accepts `--cadence WORK_DIR FILE_PLAYER_E2E TAGGED_CLIP`. Build the helper from `tests/video03/*.swift` and use the `metal-import,screen-e2e` binary from the lifecycle check. It captures only the identified test window, at a requested maximum of 60 samples/s, without audio or persisted images. It reports complete samples, decoded frame ordinals, repeats, and gaps in the observed ordinals. Use the [tagged all-intra fixture](../tests/video03/cadence-fixture.md), not ordinary footage.
 
 The first UHD60 still-window run recorded all four eight-second samples (`target/video04/cadence.iUU0V3/uhd60.log`): CPU delivered 48.0 and 52.9 capture samples/s; Metal delivered 50.4 and 53.8. The clip opening includes nearly static periods, so the 18–20 detected changes/s are not playback FPS. Capture sampling can itself miss frames; neither metric establishes compositor drop counts or a Metal cadence advantage. That historical run used a generic pixel-change heuristic, which has since been replaced.
 
@@ -130,11 +130,11 @@ With the UHD60 ordinal fixture, all four live still-window trials passed with ze
 
 ### Default-path and motion-capture checks
 
-An earlier default-on trial of the regular `file-player` native wgpu release build imported the tagged 1080p60 clip with no `--native-texture` flag (420 imports and zero fallbacks in the measured interval). The explicit CPU override passed on retry (449 CPU updates and zero imports); its first attempt timed out after the window became hidden. Ordinary, non-benchmark playback of untagged BBB logged the expected CPU-only output retry and stayed running; the earlier pixel suite separately verified CPU pictures for that clip. Logs: `target/video04/default-smoke/`.
+An earlier default-on trial of the regular `file-player` native wgpu release build imported the tagged 1080p60 clip without a texture override (420 imports and zero fallbacks in the measured interval). The explicit CPU override passed on retry (449 CPU updates and zero imports); its first attempt timed out after the window became hidden. Ordinary, non-benchmark playback of untagged BBB logged the expected CPU-only output retry and stayed running; the earlier pixel suite separately verified CPU pictures for that clip. Logs: `target/video04/default-smoke/`.
 
 The Swift helper's `--cadence-motion WORK_DIR FILE_PLAYER_E2E TAGGED_CLIP` mode scripts a move/resize cycle during the numbered-clip capture. All four muted UHD60 trials completed at real-time media speed. CPU observed 37.5 and 47.7 unique IDs/s; Metal observed 38.3 and 43.9. Capture gaps at p95 were 36.1–46.9 ms on CPU and 41.0–48.7 ms on Metal. These samples overlap and do not show a consistent cadence advantage; capture sampling cannot establish display drops. Log: `target/video04/motion-markers.xctuTm/uhd60.log`.
 
-Manual check: the user reported that sound looked in sync in the regular player. Sync specifically after pause/resume and seek, and silence after stop or minimize, were not explicitly confirmed. No audio was captured in the cadence trials.
+Manual listening check after checkpoint `0a4dd8c`: the user confirmed good A/V sync through both the MacBook speakers and Bluetooth audio. No offset was measured. Sync specifically after pause/resume and seek, and silence after stop or minimize, were not explicitly confirmed. No audio was captured in the cadence trials.
 
 ## Historical validation and measurements (before the VIDEO-04 allowlist)
 
@@ -159,7 +159,7 @@ The measured benefit was lower *player process* CPU and RSS. Motion runs also ha
 ### Checks and remaining gaps
 
 - `./tests/video03/run.sh --preflight` passed using existing Zed permission, with no capture at preflight. `./tests/video03/run.sh --metal` passed all six live window-only cases: CPU, actual Metal and forced dimension rejection/CPU fallback × landscape and portrait. The oracle checked channels/orientation/aspect, phase advance, paused hold, backward paused seek, partial clipping and clipped stop. The driver checked actual import/fallback counts for presented pictures and waited for zero explicit live leases at clipped stop. Only the unique test PID/title/window was captured.
-- `cargo test --offline -p egui-video --no-default-features --features native-macos,from_bytes` passed (10 unit tests and the real H.264/AAC `native_smoke` with two-color and portrait inputs; fixture commands in [native-macos.md](native-macos.md)). `bash -n tests/video03/run.sh` and `git diff --check` passed.
-- `cargo test --offline -p file-player --no-default-features --features native-metal --test window_visibility` passed (AppKit notification; not a real Metal minimize/restore). `cargo check --offline -p file-player --no-default-features --features native-macos,glow` and `native-macos,wgpu` passed. The experiment's arm64 Cargo graph contains the audited single wgpu/Metal stack and no FFmpeg or SDL2. An Intel cross-check with `RUSTC="$(rustup which --toolchain stable rustc)" rustup run stable cargo check --offline -p file-player --no-default-features --features native-metal --target x86_64-apple-darwin` passed with unused-helper warnings; the experiment is compiled out there (not Intel playback).
-- rust-analyzer 1.99.1 via LSP with `file-player/native-metal`, `file-player/screen-e2e`, and `egui-video/from_bytes`, defaults disabled: 22/22 files published, quiescent, all-target flycheck completed, no errors or warnings reported for those files. Cargo reports a pre-existing future-incompatibility warning for the transitive `block` 0.1.6 dependency.
+- `cargo test --offline -p egui-video --no-default-features --features avfoundation,from_bytes` passed (10 unit tests and the real H.264/AAC `native_smoke` with two-color and portrait inputs; fixture commands in the [AVFoundation playback guide](native-macos.md)). `bash -n tests/video03/run.sh` and `git diff --check` passed.
+- `cargo test --offline -p file-player --no-default-features --features metal-import --test window_visibility` passed (AppKit notification; not a real Metal minimize/restore). `cargo check --offline -p file-player --no-default-features --features avfoundation,glow` and `avfoundation,wgpu` passed. The experiment's arm64 Cargo graph contains the audited single wgpu/Metal stack and no FFmpeg or SDL2. An Intel cross-check with `RUSTC="$(rustup which --toolchain stable rustc)" rustup run stable cargo check --offline -p file-player --no-default-features --features metal-import --target x86_64-apple-darwin` passed with unused-helper warnings; the experiment is compiled out there (not Intel playback).
+- rust-analyzer 1.99.1 via LSP with `file-player/metal-import`, `file-player/screen-e2e`, and `egui-video/from_bytes`, defaults disabled: 22/22 files published, quiescent, all-target flycheck completed, no errors or warnings reported for those files. Cargo reports a pre-existing future-incompatibility warning for the transitive `block` 0.1.6 dependency.
 - The original benchmark did not exercise older macOS/GPU combinations, unusual alpha/HDR/video tracks, or audio quality. Later lifecycle tests (above) cover real minimize/restore and saturation, but actual GPU stalls and unexpected loss in a live window remain unverified. Padded CPU stride has a unit test, but external padded-surface import is not separately verified. Renderer API changes require re-auditing both init and retirement.

@@ -1,7 +1,7 @@
 //! Observe native visibility even when a minimized window receives no egui pass.
 
 use eframe::egui;
-use egui_video::NativePlayer;
+use egui_video::AvFoundationPlayer;
 use objc2::{define_class, rc::Retained, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::NSView;
 use objc2_app_kit::{
@@ -17,10 +17,10 @@ use std::{
 
 struct Visibility {
     window: Retained<NSWindow>,
-    player: Rc<RefCell<Option<NativePlayer>>>,
+    player: Rc<RefCell<Option<AvFoundationPlayer>>>,
     ctx: egui::Context,
     stop_pending: Cell<bool>,
-    #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu", feature = "screen-e2e"))]
     saw_minimize: Cell<bool>,
 }
 
@@ -34,7 +34,7 @@ define_class!(
     impl VideoWindowObserver {
         #[unsafe(method(videoWindowVisibilityChanged:))]
         fn visibility_changed(&self, _notification: &NSNotification) {
-            #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+            #[cfg(all(feature = "avfoundation", feature = "wgpu", feature = "screen-e2e"))]
             if &*_notification.name() == unsafe { NSWindowDidMiniaturizeNotification } {
                 self.ivars().saw_minimize.set(true);
             }
@@ -71,7 +71,7 @@ pub(super) struct WindowVisibility(Retained<VideoWindowObserver>);
 impl WindowVisibility {
     pub(super) fn new(
         cc: &eframe::CreationContext<'_>,
-        player: Rc<RefCell<Option<NativePlayer>>>,
+        player: Rc<RefCell<Option<AvFoundationPlayer>>>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let RawWindowHandle::AppKit(handle) = cc.window_handle()?.as_raw() else {
             return Err("Expected an AppKit window".into());
@@ -87,7 +87,7 @@ impl WindowVisibility {
 
     pub(super) fn observe(
         window: Retained<NSWindow>,
-        player: Rc<RefCell<Option<NativePlayer>>>,
+        player: Rc<RefCell<Option<AvFoundationPlayer>>>,
         ctx: egui::Context,
         mtm: MainThreadMarker,
     ) -> Self {
@@ -96,7 +96,7 @@ impl WindowVisibility {
             player,
             ctx,
             stop_pending: Cell::new(false),
-            #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+            #[cfg(all(feature = "avfoundation", feature = "wgpu", feature = "screen-e2e"))]
             saw_minimize: Cell::new(false),
         });
         // SAFETY: initialize NSObject; the registered selector has the notification signature.
@@ -120,13 +120,13 @@ impl WindowVisibility {
         }
     }
 
-    #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu", feature = "screen-e2e"))]
     #[allow(dead_code)] // Used by the screen E2E executable only.
     pub(super) fn window(&self) -> &NSWindow {
         &self.0.ivars().window
     }
 
-    #[cfg(all(feature = "native-macos", feature = "wgpu", feature = "screen-e2e"))]
+    #[cfg(all(feature = "avfoundation", feature = "wgpu", feature = "screen-e2e"))]
     #[allow(dead_code)] // Used by the screen E2E executable only.
     pub(super) fn saw_minimize(&self) -> bool {
         self.0.ivars().saw_minimize.get()

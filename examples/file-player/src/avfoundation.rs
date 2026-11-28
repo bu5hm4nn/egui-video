@@ -1,6 +1,6 @@
 use crate::file_toolbar::{self, Action};
 use eframe::egui;
-use egui_video::NativePlayer;
+use egui_video::AvFoundationPlayer;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -16,7 +16,7 @@ use super::{
 
 struct App {
     visibility: WindowVisibility,
-    player: Rc<RefCell<Option<NativePlayer>>>,
+    player: Rc<RefCell<Option<AvFoundationPlayer>>>,
     media_path: String,
     pending_start: bool,
     load_error: Option<String>,
@@ -35,7 +35,7 @@ impl App {
     fn load(&mut self, path: &Path, autoplay: bool) {
         self.pending_start = false;
         *self.player.borrow_mut() = None;
-        self.load_error = match NativePlayer::new(path) {
+        self.load_error = match AvFoundationPlayer::new(path) {
             Ok(player) => {
                 #[cfg(feature = "wgpu")]
                 let player = if let Some(metal) = &self.experiment.metal {
@@ -159,25 +159,30 @@ pub(super) fn run() -> eframe::Result {
                 Some("--help" | "-h") => {
                     println!("Usage: file-player [PATH] (AVFoundation build)");
                     #[cfg(feature = "wgpu")]
-                    println!("   --native-texture=cpu|metal    select texture path (default cpu)\n   --native-bench=static|motion   measure media [3, 11) s; requires PATH");
+                    println!("   --video-texture=cpu|metal-import    select texture path (default Metal import on wgpu, CPU on Glow)\n   --avfoundation-bench=static|motion   measure media [3, 11) s; requires PATH");
                     return Ok(());
                 }
                 #[cfg(feature = "wgpu")]
-                Some("--native-texture=metal" | "--native-texture=cpu") => {
-                    texture_override = Some(arg == "--native-texture=metal");
+                Some("--video-texture=metal-import") => {
+                    texture_override = Some(true);
                     continue;
                 }
                 #[cfg(feature = "wgpu")]
-                Some("--native-bench=static" | "--native-bench=motion") => {
-                    motion = Some(if arg == "--native-bench=motion" {
-                        Motion::MoveResize
-                    } else {
-                        Motion::Static
-                    });
+                Some("--video-texture=cpu") => {
+                    texture_override = Some(false);
                     continue;
                 }
                 #[cfg(feature = "wgpu")]
-                Some(a) if a.starts_with("--native-texture") || a.starts_with("--native-bench") => {
+                Some("--avfoundation-bench=static") => {
+                    motion = Some(Motion::Static);
+                    continue;
+                }
+                #[cfg(feature = "wgpu")]
+                Some("--avfoundation-bench=motion") => {
+                    motion = Some(Motion::MoveResize);
+                    continue;
+                }
+                Some(flag) if flag.starts_with('-') => {
                     return Err(eframe::Error::AppCreation(
                         "Invalid option; see --help".into(),
                     ));
@@ -197,7 +202,7 @@ pub(super) fn run() -> eframe::Result {
     let (renderer, size) = if motion.is_some() || texture_override == Some(true) {
         if motion.is_some() && path.is_none() {
             return Err(eframe::Error::AppCreation(
-                "--native-bench requires a local path".into(),
+                "--avfoundation-bench requires a local path".into(),
             ));
         }
         (
@@ -212,7 +217,7 @@ pub(super) fn run() -> eframe::Result {
         (renderer, size)
     };
     #[cfg(feature = "wgpu")]
-    let requested_metal = texture_override.unwrap_or(false);
+    let requested_metal = texture_override.unwrap_or(matches!(renderer, eframe::Renderer::Wgpu));
     #[cfg(feature = "wgpu")]
     let outcome = Rc::new(std::cell::Cell::new(false));
     #[cfg(feature = "wgpu")]

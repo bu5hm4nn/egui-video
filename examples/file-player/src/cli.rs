@@ -5,32 +5,32 @@ Usage: file-player [OPTIONS] [VIDEO_PATH]
 
 Without a path, open the interactive player. A path autoplays from the beginning.
 
-  --renderer cpu|gpu       Video conversion mode on eframe Glow (default: cpu).
-                           GPU requires --features gpu-glow; unsupported video can fall back to CPU.
+  --video-texture cpu|glow-yuv  Video texture path (default: cpu).
+                           glow-yuv requires --features glow-yuv; unsupported video can fall back to CPU.
   --video-size WIDTHxHEIGHT
                            Aspect-preserving video box in egui points, not physical pixels.
   --bench                  Measure media [5, 25) seconds and exit. Requires a local
                            VIDEO_PATH and --features diagnostics. Default box: 320x360.
   --bench-window START:END Override the benchmark media window in whole seconds.
   --feed-fixture           Open a scrollable feed of cached players from VIDEO_PATH bytes.
-                           Requires --features feed-fixture (gpu-glow,feed-fixture for GPU).
+                           Requires --features feed-fixture (glow-yuv,feed-fixture for GPU).
                            Use a short clip: each cached player has its own temporary copy.
   -h, --help               Print this help.
   --                       Treat subsequent arguments as positional paths.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Renderer {
+pub enum VideoTexture {
     #[default]
     Cpu,
-    Gpu,
+    GlowYuv,
 }
 
 #[cfg(feature = "diagnostics")]
-impl Renderer {
+impl VideoTexture {
     pub fn name(self) -> &'static str {
         match self {
             Self::Cpu => "cpu",
-            Self::Gpu => "gpu",
+            Self::GlowYuv => "gpu",
         }
     }
 }
@@ -45,7 +45,7 @@ pub enum Mode {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    pub renderer: Renderer,
+    pub video_texture: VideoTexture,
     pub video_size: Option<[u32; 2]>,
     pub mode: Mode,
     pub bench_window: Option<std::ops::Range<i64>>,
@@ -61,8 +61,10 @@ pub enum Command {
 impl Options {
     // Keep syntax parsing independent of the compiled features so both CLI paths can be tested.
     pub fn check_features(&self) -> Result<(), &'static str> {
-        if self.renderer == Renderer::Gpu && !cfg!(feature = "gpu-glow") {
-            return Err("--renderer gpu requires a file-player build with --features gpu-glow");
+        if self.video_texture == VideoTexture::GlowYuv && !cfg!(feature = "glow-yuv") {
+            return Err(
+                "--video-texture glow-yuv requires a file-player build with --features glow-yuv",
+            );
         }
         if self.mode == Mode::Bench && !cfg!(feature = "diagnostics") {
             return Err("--bench requires a file-player build with --features diagnostics");
@@ -90,7 +92,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut options = Options::default();
     let mut args = args.into_iter();
     let mut flags = true;
-    let mut renderer_set = false;
+    let mut texture_set = false;
     while let Some(arg) = args.next() {
         let arg = arg
             .into_string()
@@ -102,16 +104,24 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     continue;
                 }
                 "-h" | "--help" => return Ok(Command::Help),
-                "--renderer" => {
-                    if renderer_set {
-                        return Err("--renderer may only be set once".into());
+                flag if matches!(flag, "--renderer" | "--video-texture")
+                    || flag.starts_with("--video-texture=") =>
+                {
+                    if texture_set {
+                        return Err("the video texture path may only be set once".into());
                     }
-                    options.renderer = match args.next().as_deref().and_then(|s| s.to_str()) {
-                        Some("cpu") => Renderer::Cpu,
-                        Some("gpu") => Renderer::Gpu,
-                        _ => return Err("--renderer expects cpu or gpu".into()),
+                    let value = flag
+                        .strip_prefix("--video-texture=")
+                        .map(OsString::from)
+                        .or_else(|| args.next());
+                    options.video_texture = match (flag, value.as_deref().and_then(|s| s.to_str()))
+                    {
+                        (_, Some("cpu")) => VideoTexture::Cpu,
+                        ("--renderer", Some("gpu")) => VideoTexture::GlowYuv,
+                        (flag, Some("glow-yuv")) if flag != "--renderer" => VideoTexture::GlowYuv,
+                        _ => return Err("--video-texture expects cpu or glow-yuv".into()),
                     };
-                    renderer_set = true;
+                    texture_set = true;
                     continue;
                 }
                 "--video-size" => {
@@ -204,6 +214,19 @@ mod tests {
     }
 
     #[test]
+    fn canonical_and_legacy_texture_flags_select_the_same_path() {
+        assert_eq!(
+            options(&["--video-texture", "glow-yuv"]),
+            options(&["--renderer", "gpu"])
+        );
+        assert_eq!(
+            options(&["--video-texture=cpu"]),
+            options(&["--renderer", "cpu"])
+        );
+        assert!(parse_args(&["--video-texture=cpu", "--renderer", "gpu"]).is_err());
+    }
+
+    #[test]
     fn benchmark_and_feed_arguments() {
         assert_eq!(
             options(&[
@@ -215,7 +238,7 @@ mod tests {
                 "clip.mp4"
             ]),
             Options {
-                renderer: Renderer::Gpu,
+                video_texture: VideoTexture::GlowYuv,
                 video_size: Some([704, 792]),
                 mode: Mode::Bench,
                 bench_window: None,
@@ -278,14 +301,14 @@ mod tests {
         let gpu = options(&["--renderer", "gpu"]).check_features();
         let feed = options(&["--feed-fixture", "clip.mp4"]).check_features();
         let bench = options(&["--bench", "clip.mp4"]).check_features();
-        assert_eq!(gpu.is_ok(), cfg!(feature = "gpu-glow"));
+        assert_eq!(gpu.is_ok(), cfg!(feature = "glow-yuv"));
         assert_eq!(feed.is_ok(), cfg!(feature = "feed-fixture"));
         assert_eq!(bench.is_ok(), cfg!(feature = "diagnostics"));
         if let Err(hint) = bench {
             assert!(hint.contains("--features diagnostics"));
         }
         if let Err(hint) = gpu {
-            assert!(hint.contains("--features gpu-glow"));
+            assert!(hint.contains("--features glow-yuv"));
         }
         if let Err(hint) = feed {
             assert!(hint.contains("--features feed-fixture"));

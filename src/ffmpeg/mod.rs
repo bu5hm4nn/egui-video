@@ -27,31 +27,31 @@ mod decode;
 
 pub use audio::{init_audio_device, AudioDevice, AudioDeviceCallback};
 use audio::{AsFfmpegSample, AudioRegistration};
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 use decode::fit_texture_side;
 pub use decode::Streamer;
 use decode::{convert_cpu, cpu_texture_extent, display_size, process_stream_state};
 
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 mod glow_video;
 #[cfg(feature = "diagnostics")]
 mod playback_trace;
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 mod video_frame;
 #[cfg(feature = "diagnostics")]
 mod video_metrics;
 #[cfg(feature = "diagnostics")]
 use playback_trace::{ms, PlaybackTrace};
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 mod video_presentation;
 
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 pub use glow_video::GlowVideoRenderer;
 #[cfg(feature = "diagnostics")]
 use video_metrics::Benchmark;
 #[cfg(feature = "diagnostics")]
 pub use video_metrics::VideoBenchmark;
-#[cfg(feature = "gpu-glow")]
+#[cfg(feature = "glow-yuv")]
 use video_presentation::{FrameStamp, GlowPresentation, Handoff, QueuedFrame};
 
 #[cfg(feature = "diagnostics")]
@@ -89,7 +89,7 @@ pub struct Player {
     texture_options: TextureOptions,
     /// The CPU video texture (a small poster when GPU video is active).
     pub texture_handle: TextureHandle,
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     glow: Option<GlowPresentation>,
     #[cfg(feature = "diagnostics")]
     benchmark: BenchState,
@@ -247,7 +247,7 @@ impl Player {
         {
             let mut stream = self.video_streamer.lock();
             stream.seek_resume = None;
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             if let Some(glow) = &self.glow {
                 let mut handoff = glow.handoff.lock();
                 handoff.invalidate();
@@ -272,13 +272,13 @@ impl Player {
             {
                 let mut stream = self.video_streamer.lock();
                 stream.seek_resume = None;
-                #[cfg(feature = "gpu-glow")]
+                #[cfg(feature = "glow-yuv")]
                 if let Some(glow) = &self.glow {
                     glow.handoff.lock().invalidate();
                 }
                 self.player_state.set(new_state);
             }
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             if let (PlayerState::Stopped, Some(glow)) = (new_state, &self.glow) {
                 glow.slot.release();
             }
@@ -361,11 +361,11 @@ impl Player {
         let trace = self.trace.clone();
         #[cfg(feature = "diagnostics")]
         let fps = self.framerate;
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         let handoff = self.glow.as_ref().map(|glow| glow.handoff.clone());
         let frame_timer_guard = self.frame_timer.schedule_repeating(wait_duration, move || {
             let mut decoder = stream_decoder.lock();
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             if let Some(handoff) = &handoff {
                 decoder.apply_glow_failure(handoff, &mut texture_handle, texture_options, &ctx);
                 if handoff.lock().blocks_decode() {
@@ -393,7 +393,7 @@ impl Player {
                     if let Some(bench) = benchmark.lock().as_mut() {
                         bench.observe_timestamp(media_ms);
                     }
-                    #[cfg(feature = "gpu-glow")]
+                    #[cfg(feature = "glow-yuv")]
                     let result = if let Some(handoff) = &handoff {
                         decoder.publish_glow(
                             handoff,
@@ -408,7 +408,7 @@ impl Player {
                     } else {
                         Some(frame)
                     };
-                    #[cfg(not(feature = "gpu-glow"))]
+                    #[cfg(not(feature = "glow-yuv"))]
                     let result = Some(frame);
                     if let Some(frame) = result {
                         decoder.publish_cpu(frame, &mut texture_handle, texture_options, &ctx);
@@ -431,11 +431,11 @@ impl Player {
                 if decoder.player_state.get_updated() == PlayerState::Seeking(target) {
                     #[cfg(feature = "diagnostics")]
                     if trace.enabled() && resume == PlayerState::Playing {
-                        #[cfg(feature = "gpu-glow")]
+                        #[cfg(feature = "glow-yuv")]
                         let gpu = handoff
                             .as_ref()
                             .is_some_and(|handoff| handoff.lock().enabled());
-                        #[cfg(not(feature = "gpu-glow"))]
+                        #[cfg(not(feature = "glow-yuv"))]
                         let gpu = false;
                         let now = Instant::now();
                         trace.begin("after seek", now, now, fps, gpu);
@@ -464,7 +464,7 @@ impl Player {
         {
             return;
         }
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         if let Some(glow) = &self.glow {
             if !glow.handoff.lock().audio_ready() {
                 return;
@@ -482,7 +482,7 @@ impl Player {
                     });
             self.audio_thread = Some(audio_timer_guard);
         }
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         if let Some(glow) = &self.glow {
             // Give audio and continued video decoding the same startup boundary.
             // Also release the gate for video-only clips.
@@ -528,7 +528,7 @@ impl Player {
 
         match self.player_state.get_updated() {
             PlayerState::EndOfFile => {
-                #[cfg(feature = "gpu-glow")]
+                #[cfg(feature = "glow-yuv")]
                 if self
                     .glow
                     .as_ref()
@@ -554,7 +554,7 @@ impl Player {
         if reset_stream {
             self.reset_for_playback(false);
         }
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         if let Some(glow) = &self.glow {
             let (enabled, extent) = {
                 let state = glow.handoff.lock();
@@ -580,7 +580,7 @@ impl Player {
 
     /// Whether the player is using the Glow YUV path rather than CPU video.
     pub fn uses_gpu(&self) -> bool {
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         if let Some(glow) = &self.glow {
             return glow.handoff.lock().enabled();
         }
@@ -613,7 +613,7 @@ impl Player {
         Self::from_bytes_with(input_bytes, |path| Self::new(ctx, path))
     }
 
-    #[cfg(all(feature = "from_bytes", feature = "gpu-glow"))]
+    #[cfg(all(feature = "from_bytes", feature = "glow-yuv"))]
     /// Create a byte-fed player using the host's Glow renderer; keep the backing file for audio.
     pub fn new_from_bytes_glow(
         ctx: &egui::Context,
@@ -703,17 +703,17 @@ impl Player {
     /// Create a new [`Player`]. Uses CPU video unless a Glow renderer has been
     /// installed on this egui context via `GlowVideoRenderer::install`.
     pub fn new(ctx: &egui::Context, input_path: &String) -> Result<Self> {
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         let renderer = GlowVideoRenderer::for_context(ctx);
         Self::open(
             ctx,
             input_path,
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             renderer.as_ref(),
         )
     }
 
-    #[cfg(feature = "gpu-glow")]
+    #[cfg(feature = "glow-yuv")]
     /// Create a player with opt-in GPU video on the host's current Glow backend.
     pub fn new_glow(
         ctx: &egui::Context,
@@ -726,7 +726,7 @@ impl Player {
     fn open(
         ctx: &egui::Context,
         input_path: &String,
-        #[cfg(feature = "gpu-glow")] renderer: Option<&GlowVideoRenderer>,
+        #[cfg(feature = "glow-yuv")] renderer: Option<&GlowVideoRenderer>,
     ) -> Result<Self> {
         #[cfg(feature = "diagnostics")]
         let started = Instant::now();
@@ -797,7 +797,7 @@ impl Player {
             frame_thread: None,
             audio_thread: None,
             texture_handle,
-            #[cfg(feature = "gpu-glow")]
+            #[cfg(feature = "glow-yuv")]
             glow: renderer.map(GlowPresentation::new),
             #[cfg(feature = "diagnostics")]
             benchmark: Arc::new(Mutex::new(None)),
@@ -841,7 +841,7 @@ impl Player {
         #[cfg(feature = "diagnostics")]
         let _ = decoder.media_timestamp(&frame);
         let output_size = cpu_texture_extent(&self.ctx_ref, decoder.output_size)?;
-        #[cfg(feature = "gpu-glow")]
+        #[cfg(feature = "glow-yuv")]
         let (frame, output_size) = if let Some(glow) = &self.glow {
             let mut state = glow.handoff.lock();
             match video_frame::YuvFrame::new(frame, state.max_texture_size) {

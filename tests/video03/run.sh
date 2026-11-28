@@ -55,7 +55,7 @@ fi
 cd -- "$repo"
 if [[ ${1:-} == --metal ]]; then
     cargo build --offline --release -p file-player --bin file-player-e2e --no-default-features \
-        --features native-metal,screen-e2e --target aarch64-apple-darwin --target-dir "$repo/target"
+        --features metal-import,screen-e2e --target aarch64-apple-darwin --target-dir "$repo/target"
     cp -- "$repo/target/aarch64-apple-darwin/release/file-player-e2e" "$work/player-wgpu"
     "$work/capture" "$work" native-metal "$work/player-wgpu" ${real_media[@]+"${real_media[@]}"} &
     helper_pid=$!
@@ -72,9 +72,11 @@ esac
 for backend in "${backends[@]}"; do
     scenario="$work/$backend"
     mkdir -- "$scenario"
+    playback_feature=avfoundation
+    if [[ $backend == ffmpeg ]]; then playback_feature=ffmpeg-linked; fi
     for renderer in glow wgpu; do
         cargo build --offline --release -p file-player --bin file-player-e2e --no-default-features \
-            --features "$backend,$renderer,screen-e2e" --target aarch64-apple-darwin --target-dir "$repo/target"
+            --features "$playback_feature,$renderer,screen-e2e" --target aarch64-apple-darwin --target-dir "$repo/target"
         cp -- "$repo/target/aarch64-apple-darwin/release/file-player-e2e" "$scenario/player-$renderer"
     done
     if [[ $backend == ffmpeg ]]; then

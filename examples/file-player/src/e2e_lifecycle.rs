@@ -4,7 +4,7 @@ use crate::{
     visibility::WindowVisibility,
 };
 use eframe::egui;
-use egui_video::{NativePlaybackState, NativePlayer};
+use egui_video::{AvFoundationPlaybackState, AvFoundationPlayer};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -27,8 +27,8 @@ enum Phase {
 pub(crate) struct Lifecycle {
     metal: MetalVideo,
     path: PathBuf,
-    players: Vec<NativePlayer>,
-    observed: Rc<RefCell<Option<NativePlayer>>>,
+    players: Vec<AvFoundationPlayer>,
+    observed: Rc<RefCell<Option<AvFoundationPlayer>>>,
     visibility: WindowVisibility,
     phase: Phase,
     deadline: Instant,
@@ -58,7 +58,7 @@ impl Lifecycle {
     }
 
     fn add_player(&mut self) -> Result<(), String> {
-        let mut player = NativePlayer::new(&self.path)
+        let mut player = AvFoundationPlayer::new(&self.path)
             .map_err(|e| e.to_string())?
             .with_frame_importer(Rc::new(self.metal.clone()));
         player.set_muted(true);
@@ -76,7 +76,7 @@ impl Lifecycle {
             ));
         }
         for player in &mut self.players {
-            if player.state() == NativePlaybackState::Failed {
+            if player.state() == AvFoundationPlaybackState::Failed {
                 return Err(format!(
                     "player failed during {:?}: {:?}",
                     self.phase,
@@ -154,7 +154,7 @@ impl Lifecycle {
                 if self.visibility.saw_minimize() && !self.visibility.window().isMiniaturized() =>
             {
                 let stopped = self.observed.borrow().as_ref().unwrap().state()
-                    == NativePlaybackState::Stopped;
+                    == AvFoundationPlaybackState::Stopped;
                 if !stopped {
                     return Err(
                         "AppKit visibility observer did not stop playback before restore".into(),
@@ -168,7 +168,7 @@ impl Lifecycle {
             Phase::Replay => {
                 let mut observed = self.observed.borrow_mut();
                 let player = observed.as_mut().unwrap();
-                if player.state() == NativePlaybackState::Failed {
+                if player.state() == AvFoundationPlaybackState::Failed {
                     return Err(format!(
                         "replay after restore failed: {:?}",
                         player.take_error()

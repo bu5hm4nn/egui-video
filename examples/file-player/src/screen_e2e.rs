@@ -73,7 +73,7 @@ impl eframe::App for Driver {
                 "pause" => self.player.pause(),
                 "seek" if self.player.seek(2.6) => (),
                 #[cfg(all(
-                    feature = "native-macos",
+                    feature = "avfoundation",
                     feature = "wgpu",
                     target_os = "macos",
                     target_arch = "aarch64"
