@@ -141,6 +141,25 @@ impl VideoContext {
         self.open(Source::Path(path.as_ref()))
     }
 
+    /// Whether this context's backend can open HTTP(S) URLs directly.
+    pub fn supports_http_streaming(&self) -> bool {
+        match &self.backend {
+            #[cfg(all(feature = "avfoundation", target_os = "macos", target_arch = "aarch64"))]
+            Backend::AvFoundation => true,
+            #[cfg(all(feature = "metal-import", target_os = "macos", target_arch = "aarch64"))]
+            Backend::Metal(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Prepare playback of an HTTP(S) media URL without downloading it first.
+    /// Currently supported by the Apple Silicon AVFoundation backend. No request is
+    /// made until playback starts. The host is responsible for network/privacy policy
+    /// and must use a different path if it requires whole-file hash verification.
+    pub fn from_url(&self, url: &str) -> Result<EmbeddedPlayer, VideoError> {
+        self.open(Source::Url(url))
+    }
+
     /// Call once at the **start** of each `eframe::App::update`, even with no live
     /// players. This retires textures from previous submissions and requests
     /// further repaints while there is pending GPU work. A no-op for CPU playback.
@@ -191,6 +210,11 @@ impl VideoContext {
                             .to_owned(),
                     ),
                     Source::Bytes(bytes) => crate::FfmpegPlayer::new_from_bytes(&self.ctx, bytes),
+                    Source::Url(_) => {
+                        return Err(VideoError(
+                            "HTTP streaming is unavailable on this backend".into(),
+                        ));
+                    }
                 }
                 .and_then(|player| player.with_audio(&mut audio.borrow_mut()))
                 .map_err(VideoError::from_display)?;
@@ -215,6 +239,7 @@ impl VideoContext {
         let player = match source {
             Source::Path(path) => crate::AvFoundationPlayer::new(path),
             Source::Bytes(bytes) => crate::AvFoundationPlayer::new_from_bytes(bytes),
+            Source::Url(url) => crate::AvFoundationPlayer::new_from_url(url),
         }
         .map_err(VideoError::from_display)?;
         let player = match importer {
@@ -251,6 +276,7 @@ impl VideoContext {
 enum Source<'a> {
     Path(&'a Path),
     Bytes(&'a [u8]),
+    Url(&'a str),
 }
 
 /// One embedded video. Stop it when it leaves the feed; drop it to release its media.

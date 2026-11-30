@@ -16,9 +16,6 @@ use objc2_foundation::{
     NSObjectProtocol, NSString, NSURL,
 };
 use std::{
-    ffi::CString,
-    os::unix::ffi::OsStrExt,
-    path::Path,
     ptr::{self, NonNull},
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -221,23 +218,16 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) fn new(
-        path: &Path,
+        url: &NSURL,
         mtm: MainThreadMarker,
         volume: f32,
         muted: bool,
         import_requested: bool,
         require_import: bool,
-    ) -> Result<Self, AvFoundationError> {
-        let path = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| error("Invalid local video path"))?;
-        // SAFETY: file URL consumes a NUL-terminated filesystem representation, never a URL string.
-        // Options contain Apple's documented numeric restrictions; this accepts no external references.
+    ) -> Self {
+        // SAFETY: the caller supplies a validated file or HTTP(S) URL. The options
+        // use Apple's documented numeric restrictions to disallow media references.
         unsafe {
-            let url = NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
-                NonNull::new(path.as_ptr().cast_mut()).unwrap(),
-                false,
-                None,
-            );
             let options = NSDictionary::from_retained_objects::<NSString>(
                 &[AVURLAssetReferenceRestrictionsKey],
                 &[
@@ -247,7 +237,7 @@ impl Session {
                         .into_super(),
                 ],
             );
-            let asset = AVURLAsset::initWithURL_options(AVURLAsset::alloc(), &url, Some(&options));
+            let asset = AVURLAsset::initWithURL_options(AVURLAsset::alloc(), url, Some(&options));
             let metadata = Metadata::Tracks(load_keys(&*asset, &[ns_string!("tracks")]));
             let item = AVPlayerItem::initWithAsset(mtm.alloc(), &asset);
             let player = AVPlayer::initWithPlayerItem(mtm.alloc(), Some(&item));
@@ -311,11 +301,10 @@ impl Session {
             };
             // Decide whether the track is eligible before attaching an experimental
             // output or starting the playback clock.
-            if session.import_requested {
-                return Ok(session);
+            if !session.import_requested {
+                session.attach_output();
             }
-            session.attach_output();
-            Ok(session)
+            session
         }
     }
 

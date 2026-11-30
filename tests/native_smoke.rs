@@ -449,6 +449,24 @@ mod smoke {
         println!("renderer loss while paused: terminal error, session and picture released: OK");
     }
 
+    fn http_playback(ctx: &Context, url: &str) {
+        let mut player = AvFoundationPlayer::new_from_url(url).unwrap();
+        assert_eq!(player.state(), State::Stopped);
+        player.set_muted(true);
+        player.play();
+        video_color(&until(ctx, &mut player, State::Playing));
+        println!("HTTP: first frame decoded");
+        player.pause();
+        let target = player.duration().unwrap() / 2.0;
+        assert!(player.seek(target));
+        video_color(&until(ctx, &mut player, State::Paused));
+        assert!((player.position().unwrap() - target).abs() < 0.05);
+        pass(ctx, &mut player, false);
+        assert_eq!(player.state(), State::Stopped);
+        assert!(player.position().is_none());
+        println!("HTTP: seek and clipped stop: OK");
+    }
+
     pub(super) fn run() {
         if let Some(path) = env::var_os("EGUI_VIDEO_NATIVE_THROUGHPUT_MP4") {
             throughput(Path::new(&path));
@@ -457,6 +475,25 @@ mod smoke {
         let ctx = Context::default();
         assert!(AvFoundationPlayer::new("https://example.invalid/clip.mp4").is_err());
         assert!(AvFoundationPlayer::new(".").is_err());
+        for invalid in [
+            "clip.mp4",
+            "file:///tmp/clip.mp4",
+            "ftp://example.invalid/clip.mp4",
+            "https:///clip.mp4",
+            "https://user:pass@example.invalid/clip.mp4",
+        ] {
+            assert!(
+                AvFoundationPlayer::new_from_url(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        let unopened =
+            AvFoundationPlayer::new_from_url("https://example.invalid/clip.mp4").unwrap();
+        assert_eq!(unopened.state(), State::Stopped);
+
+        if let Ok(url) = env::var("EGUI_VIDEO_NATIVE_SMOKE_HTTP_URL") {
+            http_playback(&ctx, &url);
+        }
         assert!(std::thread::spawn(|| AvFoundationPlayer::new(".").is_err())
             .join()
             .unwrap());

@@ -7,14 +7,14 @@ mod playback;
 mod session;
 
 use egui::{Color32, Rect, Response, Sense, Ui, Vec2};
-use objc2::{rc::autoreleasepool, MainThreadMarker};
+use objc2::{
+    rc::{autoreleasepool, Retained},
+    MainThreadMarker,
+};
+use objc2_foundation::{NSString, NSURL};
 use playback::{FrameWait, VideoDisplay};
 use session::Session;
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::{ffi::CString, fmt, os::unix::ffi::OsStrExt, path::Path, ptr::NonNull, time::Instant};
 
 /// A native playback error suitable for displaying alongside the host's fallback link.
 #[derive(Debug)]
@@ -36,7 +36,7 @@ fn error(message: impl Into<String>) -> AvFoundationError {
 pub enum AvFoundationPlaybackState {
     /// No attached player or video texture.
     Stopped,
-    /// Opening the local file and waiting for the first frame.
+    /// Opening the media and waiting for the first frame.
     Loading,
     /// AVPlayer is playing or waiting to play.
     Playing,
@@ -111,14 +111,14 @@ pub struct NativeFrameStats {
     pub first_retry_picture: Option<(f64, f64)>,
 }
 
-/// Main-thread-only local video player. AVPlayer owns audio, seeking, and the media clock.
+/// Main-thread-only video player. AVPlayer owns I/O, audio, seeking, and the media clock.
 ///
 /// Use [`Self::ui`] or [`Self::paint_at`] each visible UI pass. Both stop the player when
 /// the video rectangle is fully clipped. If the host *omits* the widget (collapsed, hidden,
 /// virtualized, etc.), it must call [`Self::stop`] or drop the player itself.
 pub struct AvFoundationPlayer {
     mtm: MainThreadMarker,
-    path: PathBuf,
+    url: Retained<NSURL>,
     session: Option<Session>,
     #[cfg(feature = "from_bytes")]
     temp_file: Option<tempfile::NamedTempFile>,
@@ -150,9 +150,43 @@ impl AvFoundationPlayer {
         if !path.is_file() {
             return Err(error("AvFoundationPlayer requires a local regular file"));
         }
-        Ok(Self {
+        let path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| error("Invalid local video path"))?;
+        // SAFETY: NSURL consumes a NUL-terminated filesystem representation.
+        let url = unsafe {
+            NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
+                NonNull::from(path.as_c_str()).cast(),
+                false,
+                None,
+            )
+        };
+        Ok(Self::with_url(mtm, url))
+    }
+
+    /// Prepare remote media at an absolute HTTP(S) URL without user information.
+    /// Call on the macOS main thread. No network requests are made until [`Self::play`].
+    /// AVPlayer manages buffering and range requests; the host must decide whether
+    /// contacting the server is allowed. This does not verify the media's hash.
+    pub fn new_from_url(url: &str) -> Result<Self, AvFoundationError> {
+        let mtm = MainThreadMarker::new()
+            .ok_or_else(|| error("AvFoundationPlayer must be created on the macOS main thread"))?;
+        let url = NSURL::URLWithString(&NSString::from_str(url))
+            .filter(|url| {
+                url.scheme().is_some_and(|scheme| {
+                    let scheme = scheme.to_string();
+                    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+                }) && url.host().is_some_and(|host| !host.is_empty())
+                    && url.user().is_none()
+                    && url.password().is_none()
+            })
+            .ok_or_else(|| error("Expected an absolute HTTP(S) video URL without credentials"))?;
+        Ok(Self::with_url(mtm, url))
+    }
+
+    fn with_url(mtm: MainThreadMarker, url: Retained<NSURL>) -> Self {
+        Self {
             mtm,
-            path,
+            url,
             session: None,
             #[cfg(feature = "from_bytes")]
             temp_file: None,
@@ -168,7 +202,7 @@ impl AvFoundationPlayer {
             scrub: None,
             queued_overlay_seek: None,
             pending_error: None,
-        })
+        }
     }
 
     /// File-player experiment. Set only before `play()` on a freshly created player.
@@ -226,23 +260,18 @@ impl AvFoundationPlayer {
             AvFoundationPlaybackState::Stopped | AvFoundationPlaybackState::Ended => {
                 // A new timeline for replay; no retained end texture or pending callbacks.
                 self.release_session();
-                match autoreleasepool(|_| {
+                self.session = Some(autoreleasepool(|_| {
                     Session::new(
-                        &self.path,
+                        &self.url,
                         self.mtm,
                         self.volume,
                         self.muted,
                         self.importer.is_some(),
                         self.require_import,
                     )
-                }) {
-                    Ok(session) => {
-                        self.session = Some(session);
-                        self.state = AvFoundationPlaybackState::Loading;
-                        self.awaiting_frame = Some(FrameWait::startup(Instant::now()));
-                    }
-                    Err(err) => self.fail(err),
-                }
+                }));
+                self.state = AvFoundationPlaybackState::Loading;
+                self.awaiting_frame = Some(FrameWait::startup(Instant::now()));
             }
             AvFoundationPlaybackState::Paused => {
                 self.state = AvFoundationPlaybackState::Playing;
